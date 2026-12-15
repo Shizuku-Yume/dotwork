@@ -20,6 +20,8 @@ import native_fit
 import pattern_cut
 import surface_colors
 import underlayers
+import fitted
+import tailoring
 
 CODES = cm.ADULT_CODES | cm.YOUTH_CODES
 # Retain the original early-chapter outfits, separate from their later cuts.
@@ -165,6 +167,11 @@ def _maps(g, code):
         h = np.empty(len(dst),'f')
         rgb[dst] = surface_colors.shade(code,xyz[active],normal[active],relief=h)
         height[dst] = h
+        if code in tailoring.GLOVES or code in tailoring.SLEEVES:
+            hand = (part[:,6]>.5) & (np.abs(xyz[:,0])>.17)
+            rgb[take[hand]],height[take[hand]] = tailoring.arm_fabric(code,xyz[hand])
+    if 'CD_'+code in fitted.BY_MODEL:
+        yield 'Lace', fitted.separate(code,indices,samples,gutter,rgb,height)
     for dst,src in gutter:
         rgb[dst] = rgb[src]
         height[dst] = height[src]
@@ -292,18 +299,16 @@ def fit(g,buf,code,bones,palette,shapes,cover):
         image = g.bntx_decode_img(buf,key,bo)
         pixels = np.array(image)
         rgb = pixels[:,:,:3]
-        if code in daywear.CODES:
-            atlas = np.zeros((image.height,image.width,3),'f')
-            for sh in shapes:
-                if sh['name'].endswith('__Mat_Dress') and 'Shadow' not in sh['name']:
-                    p,_,uv,f,_,_ = g.read_lod_geom(buf,sh)
-                    _project(p,uv,f,image.size,atlas)
-            live = atlas[:,:,1]>0
-            rgb[live] = daywear.shade(code,atlas[live],rgb[live])
-        else:
-            look = cm._LOOKS[code]
-            lum = rgb @ np.array([.3,.6,.1],'f')
-            rgb[:] = np.clip(cm._rgb(look.main) + (lum[:,:,None]-85)*.8,0,255)
+        atlas = np.zeros((image.height,image.width,3),'f')
+        for sh in shapes:
+            if sh['name'].endswith('__Mat_Dress') and 'Shadow' not in sh['name']:
+                p,_,uv,f,_,_ = g.read_lod_geom(buf,sh)
+                _project(p,uv,f,image.size,atlas)
+        live = atlas[:,:,1]>0
+        # The ceremonial editions retain the original sleeves and panels;
+        # their dedicated opaque patterns use these native UVs, not CD_007.
+        dye = daywear.shade if code in daywear.CODES else cm.shade_adult
+        rgb[live] = dye(code,atlas[live],rgb[live])
         g.bntx_inject_img(buf,bo,key,Image.fromarray(pixels),quality='-fast')
         return
     skin = next(s for s in shapes if s['name'].endswith('_Body__Mat_Body'))
@@ -319,16 +324,22 @@ def fit(g,buf,code,bones,palette,shapes,cover):
     levels = _source(g)[2]
     if code == '022':
         levels = [pattern_cut.single_shoulder(level) for level in levels]
-    panels = [pattern_cut.cut(code,level) for level in levels]
+    panels = [tailoring.cut(code,level) for level in levels]
     pattern_cut.layout(buf,skin,dress,panels)
     for j,(level,body,cloth) in enumerate(panels):
         underlayers.shape_lower(code,level,cloth)
+        tailoring.fit(code,level[0])
         _pack(g,buf,skin,j,level,body,remap,inv,cover)
         _pack(g,buf,dress,j,level,cloth,remap,inv,cover)
     level = next(l for l in levels if _fits(shadow['lods'][0],l[3]))
-    _pack(g,buf,shadow,0,level,level[3],remap,inv,cover)
+    silhouette = (level[0].copy(), *level[1:])
+    tailoring.fit(code,silhouette[0])
+    _pack(g,buf,shadow,0,silhouette,level[3],remap,inv,cover)
     textures = g.bntx_find_brtis(buf,bo)
     for suffix,image in _maps(g,code):
+        if suffix == 'Lace':
+            fitted.write(g,code,buf,image)
+            continue
         name = f'CD_{code}_{suffix}'
         desc = textures[name]
         if desc['fmt'] >> 8 == 0x20:

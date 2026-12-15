@@ -28,6 +28,7 @@ import legwear
 import couture_shoes
 import skirt_panels
 import veil
+import fitted
 import evening
 import wardrobe
 
@@ -1667,10 +1668,9 @@ def patch_asset_table(ref_invs: dict[str, np.ndarray]):
         elif base_m.startswith('BD_') and sh_id in couture_shoes.BOOT_CODES:
             sh_id = '922'
         entries = [f'AC_{sh_id}(Jnt_C_Head)']
-        if base_m in skirt_panels.BY_MODEL:
-            entries.append(f'AC_{skirt_panels.BY_MODEL[base_m]}(Jnt_C_Head)')
-        if base_m in veil.BY_MODEL:
-            entries.append(f'AC_{veil.BY_MODEL[base_m]}(Jnt_C_Head)')
+        for garments in (skirt_panels.BY_MODEL, veil.BY_MODEL, fitted.BY_MODEL):
+            if base_m in garments:
+                entries.append(f'AC_{garments[base_m]}(Jnt_C_Head)')
         if not append_garments(rec, entries):
             if base_m in PERSONAL:
                 raise ValueError(f'No garment slots: {base_m} at {rec:#x}')

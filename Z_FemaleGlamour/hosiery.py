@@ -133,6 +133,162 @@ def lace_top(rgb, distance, nx, nz, cuff, grazing):
     return rgb+(woven-rgb)*band[:, None]
 
 
+# Body, facing. A bare ground is intentional: no implicit family or prefix
+# rule. Some codes in LOOK also have day uniforms and must keep the old bake.
+_KNITS = {
+    '010': ('feather', 'bud'),
+    '021': ('damask', None),      '021x': ('left', None),
+    '022': ('right', None),       '022e': ('lozenge', None),
+    '022x': ('feather', None),    '022y': ('plain', None),
+    '023': ('left', 'twill'),     '023q': ('plain', 'bud'),
+    '023y': ('damask', 'plain'),
+    '024': ('plain', 'bud'),      '024y': ('bias', 'plain'),
+    '025y': ('lozenge', 'fold'),
+    '027': ('plain', 'plain'),    '027y': ('damask', 'bud'),
+    '031': ('braid', None),       '031y': ('picot', None),
+    '033y': ('bias', 'twill'),
+    '034': ('plain', None),       '034y': ('reverse', 'fold'),
+    '036y': ('bias', 'bud'),
+    '037': ('plain', None),       '037y': ('feather', None),
+    '039y': ('damask', 'fold'),   '041': ('feather', 'fold'),
+    '044y': ('lozenge', None),    '048y': ('right', 'bud'),
+    '049': ('plain', 'fold'),     '049y': ('right', 'twill'),
+    '050': ('reverse', None),     '050y': ('plain', 'twill'),
+    '052': ('feather', None),     '052y': ('lozenge', 'plain'),
+    '054': ('damask', None),      '054y': ('right', None),
+    '090': ('damask', 'bud'),     '090y': ('reverse', 'plain'),
+    '091': ('right', 'bud'),      '091y': ('plain', 'fold'),
+    '092': ('plain', 'twill'),    '092y': ('bias', 'fold'),
+    '093': ('damask', 'plain'),   '093y': ('left', 'bud'),
+    '097': ('feather', None),     '097y': ('reverse', None),
+    '098': ('left', None),
+    '099': ('plain', 'plain'),    '099y': ('lozenge', 'twill'),
+    '100': ('bias', 'plain'),
+    '107': ('left', 'plain'),     '107q': ('feather', 'twill'),
+    '113': ('damask', 'fold'),
+    '114': ('plain', None),       '114y': ('reverse', None),
+    '145': ('feather', 'plain'),  '163': ('bias', 'fold'),
+}
+
+
+def _knit_body(rgb, motif, x, y, angle, top):
+    # Reserve the full 45 mm facing plus a gap. Scale the figure itself for
+    # short cuts rather than clipping the tip of a leaf at the binding.
+    end = min(.475, top - .055) if top is not None else .475
+    inside = (y > .135) & (y < end)
+    if motif in ('left', 'right'):
+        inside &= x < 0 if motif == 'left' else x > 0
+    if not inside.any():
+        return
+    a = angle[inside]
+    h = y[inside] - .135
+    t = h / (end - .135)
+    fade = _smooth(np.minimum(t, 1-t)/.105)
+    if motif in ('bias', 'reverse'):
+        # One direction only. Integral courses meet at the rear meridian.
+        phase = 16*a + (136 if motif == 'bias' else -136)*h
+        hollow = .059*_smooth((np.cos(phase)-.42)/.56)
+        crest = .042*_smooth((np.cos(phase-.96)-.56)/.44)
+    elif motif in ('braid', 'picot'):
+        # Leave the actual rear seam intact; work either side of it.
+        u = np.pi - abs(a)
+        if motif == 'braid':
+            loop = u - .101 - .036*np.cos(270*h)
+            hollow = .16*np.exp(-((loop-.026)/.034)**2)
+            crest = .22*np.exp(-(loop/.027)**2)
+        else:
+            seed = np.hypot((u-.123)/.059, np.sin(115*h)/.5)
+            hollow = .18*_smooth((1.27-seed)/.56)
+            crest = .38*_smooth((.85-seed)/.58)
+        fade *= _smooth((u-.035)/.021)
+    elif motif == 'lozenge':
+        # Separated small diamonds on staggered courses, not a lattice.
+        row = h/.026
+        col = (a-.72)/.35 - .5*np.rint(row)
+        d = abs(col-np.rint(col))/.24 + abs(row-np.rint(row))/.25
+        fade *= _smooth((.96-abs(a-.72))/.29)
+        hollow = .145*_smooth((1.24-d)/.64)
+        crest = .21*_smooth((.81-d)/.68)
+    elif motif == 'damask':
+        # Two offset rows of pointed, counter-facing leaves. Reverse the
+        # stitch light on each side of the central vein.
+        u = (a-.84)/.235
+        wave = np.sin(68*h)
+        leaf = abs(abs(u)-1+.38*wave) + .84*abs(np.cos(68*h))
+        weave = _smooth((1-leaf)/.36)
+        relief = .42*wave*np.clip(8*u, -1, 1)
+        hollow = .11*weave*(.58+relief)
+        crest = .12*weave*(.58-relief)
+    elif motif == 'feather':
+        # A bent quill and two fans of oblique barbs. Both the width and
+        # the pitch taper to a point. Cooler thread, still lit by the fibre.
+        u = a - .79 - .19*np.sin(4.1*t-.7)
+        plume = _smooth((.31*np.sin(np.pi*t)-abs(u))/.07)
+        barbs = _smooth((np.cos(81*t-19*abs(u)+16*t*t)-.03)/.93)
+        quill = np.exp(-(u/.036)**2)
+        hollow = .112*plume*(1-barbs)
+        crest = .29*np.maximum(quill, plume*barbs)
+    elif motif in ('left', 'right'):
+        # One curving silk spray with alternating leaves and a three-petal
+        # tip. Vary the width and slant rather than stamping a flower tile.
+        u = a - .76 - .22*np.sin(6*t-.8)
+        row = 6*t-.5
+        j = np.rint(row)
+        v = row-j
+        width = .24+.10*np.sin(np.pi*t)
+        branch = u*np.where(j%2, -1, 1)/width
+        leaf = _smooth((1-abs(branch*2-1)-abs(v-.52*(branch-.5))*3.6)/.45)
+        stem = _smooth((.82-t)/.06)
+        thread = np.exp(-(u/.032)**2)
+        hollow = .15*stem*np.maximum(leaf, np.exp(-((u-.036)/.043)**2))
+        crest = .37*stem*np.maximum(thread, leaf*_smooth((.16-v)/.28))
+        rise = (t-.765)/.16
+        petals = abs(abs(u)-.21*rise)/.085 + abs(rise-.5)*2
+        bud = abs(u)/.069 + abs(rise-.59)*1.65
+        hollow = np.maximum(hollow, .13*_smooth((1.44-petals)/.68))
+        crest = np.maximum(crest, .35*_smooth((1-np.minimum(petals, bud))/.53))
+    else:
+        raise ValueError(motif)
+    # Modulate the already shaded yarn. A fixed paint colour would brighten
+    # grazing rays and erase the independent lustre of the nine finishes.
+    fibre = rgb[inside]
+    glint = fibre*(1-fibre/255)*(crest*fade)[:, None]
+    if motif == 'feather':
+        glint *= (.33, .77, 1.)
+    rgb[inside] = fibre*(1-(hollow*fade)[:, None]) + glint
+
+
+def _knit_top(rgb, facing, distance, angle, cuff, grazing):
+    # Same 16-scallop outline as the original. The folded edge follows the
+    # scallop rather than a straight, solid band around the whole cuff.
+    inside = (distance < 0) & (distance > -.045)
+    if not inside.any():
+        return
+    d = -distance[inside]
+    phase = 16*angle[inside]
+    wave = np.cos(phase)
+    depth = .039 + .005*wave
+    hem = np.exp(-((d-.004-.0016*wave)/.0027)**2)
+    lip = np.exp(-((d-depth+.0025)/.0019)**2)
+    t = d/depth
+    if facing == 'bud':
+        stitch = _smooth((np.cos(phase)-abs(t-.52)*3+.31)/.66)
+    elif facing == 'twill':
+        stitch = _smooth((np.cos(phase+10*t)-.43)/.56)
+    elif facing == 'fold':
+        dart = abs(t-.51) - .19*abs(np.cos(phase*.5 + np.pi/4))
+        stitch = np.exp(-(dart/.062)**2)
+    elif facing == 'plain':
+        stitch = 0.
+    else:
+        raise ValueError(facing)
+    weave = stitch*_smooth((t-.16)/.12)*_smooth((.85-t)/.12)
+    strength = .085 + .14*(1+wave)*hem + .39*lip + .23*weave
+    strength *= _smooth(d/.0015)*_smooth((depth-d)/.002)
+    yarn = cuff*(.58-.08*grazing[inside, None])
+    rgb[inside] += (yarn-rgb[inside])*strength[:, None]
+
+
 def shade(code, xyz, normals=None):
     """Evaluate opaque baked albedo on actual leg samples, never on an empty UV."""
     look = LOOK[code]
@@ -158,39 +314,18 @@ def shade(code, xyz, normals=None):
     if look.finish == 'backseam_black_20d':
         seam = (nz < 0) * _smooth((.032-abs(nx))/.014)
         rgb *= 1-.46*seam[:, None]
-    if code in ('022','022x','027y','033y','037y','049','049y','093y','097','107q','114y','145'):
-        angle = np.arctan2(nx,nz)
-        fade = _smooth((y-.105)/.05)*_smooth((.652-y)/.04)
-        if code in ('022','022x','033y','097','114y'):
-            # Bias knit: the two courses meet at the back of the calf.
-            phase = 9*angle
-            braid = np.minimum(abs(np.sin(phase+71*y)),abs(np.sin(phase-71*y)))
-            stitch = _smooth((.28-braid)/.19)
-        else:
-            row = y/.034
-            horizontal = np.sin(6*angle+.5*np.pi*np.rint(row))
-            dots = np.hypot(horizontal,(row-np.rint(row))*4)
-            stitch = _smooth((.38-dots)/.17)
-        rgb *= 1.-.31*(stitch*fade)[:,None]
-    if code in ('021','021x','031','031y','041','054','054y','034y','050y','052y'):
-        # A tapered embroidered spray on the outer calf. Local coordinates
-        # keep the stem on each leg, unlike a horizontal texture repeat.
-        along = y - (.27 if code in ('041','034y','052y') else .36)
-        angle = np.arctan2(nx,nz)
-        stem = angle-1.08-.21*np.sin(23*along)
-        thread = np.exp(-np.square(stem/.042))*_smooth((.122-abs(along))/.035)
-        for j in range(-2,3):
-            sign = (-1)**j
-            h = along-j*.039
-            leaf = np.hypot((stem-.15*sign-7*sign*h)/.12,h/.02)
-            thread = np.maximum(thread,_smooth((1-leaf)/.38))
-        accent = (np.array((241,218,182),'f') if code.startswith(('031','054'))
-                  else np.array((148,66,100),'f') if code=='041' else np.array((123,102,150),'f'))
-        rgb += (accent-rgb)*(.52*thread[:,None])
+    if code not in DAY_SOCKS:
+        motif, facing = _KNITS[code]
+        angle = np.arctan2(nx, nz)
+        if motif != 'plain':
+            _knit_body(rgb, motif, x, y, angle, look.top)
     if look.top is not None:
         distance = y - look.top
         cuff = np.asarray(look.cuff if look.cuff is not None else fibre.tint, dtype='f')
-        rgb = lace_top(rgb, distance, nx, nz, cuff, grazing)
+        if code in DAY_SOCKS:
+            rgb = lace_top(rgb, distance, nx, nz, cuff, grazing)
+        else:
+            _knit_top(rgb, facing, distance, angle, cuff, grazing)
         pinch = .073*np.exp(-((distance-.0025)/.0037)**2)
         rgb = np.where((distance >= 0)[:, None], skin*(1-pinch[:, None]), rgb)
         rgb[distance >= .014] = skin

@@ -486,28 +486,34 @@ def _skirt(s, look, under):
 def _formal(s, look):
     """Closed, two-tone ceremonial looks; no skin or transparent layer."""
     u, y = s.side, s.y
-    if look.motif == 'sunburst':
-        line = y - 1.115 - .69 * u
-    elif look.motif == 'mantle':
-        line = y - 1.258 + .092 * _step(u - .087, .145)
-    elif look.motif == 'chevron':
-        line = .030 - np.abs(y - 1.125 - .58 * u)
+    x = np.abs(s.x)
+    if look.motif == 'chevron':
+        # Russet riding coat: folded lapels, paired gilt chevrons and tabs.
+        line = .026 - np.abs(y - 1.137 - .67 * u)
+        line = np.maximum(line, .018 - np.abs(y - .757 - .19*x))
+        piping = _bell(y-.721-.19*x,.005) + _bell(y-1.097-.67*u,.0045)
     elif look.motif == 'bow':
+        # Plum velvet, scalloped mantle, ribbon and a woven hem border.
         line = np.minimum(.130 - u, .023 + .32 * u - np.abs(y - 1.217))
-    elif look.motif == 'petal':
-        line = y - 1.181 - .041 * _bell(u - .080, .061)
-    elif look.motif == 'arc':
-        line = .040 - np.abs(y - 1.188 - .083 * _bell(u, .10))
-    elif look.motif == 'gothic':
-        line = y - 1.143 - .078 * np.abs(np.sin(u * 16.))
+        wave = .475 + .022*np.cos(14*s.arc/.125)
+        line = np.maximum(line, np.maximum(wave-y, (x-.203)*_step(y-.98,.05)-.018))
+        piping = _bell(y-wave-.013,.003) + _bell(x-.386,.003)*_step(y-.92,.02)
     elif look.motif == 'leaf':
-        line = .045 - np.abs(y - 1.155 - .072 * np.tanh(s.x / .074))
+        # Spruce diagonal facing and pointed leaves on the original tails.
+        line = .037 - np.abs(y - 1.136 - .089 * np.tanh(s.x / .074))
+        branch = y - .79 - .12*x
+        line = np.maximum(line, .018 - np.abs(branch))
+        leaf = np.hypot(np.sin(8*s.arc/.125), (branch-.053)/.038)
+        piping = _bell(leaf-.61,.135) + _bell(y-1.289+.19*x,.0045)
     else:
         raise KeyError(look.motif)
     foundation = _textile(s, look.main, look.fabric)
     inset = _textile(s, look.lining, 'silk')
     d = np.maximum(line, .020 - np.abs(y - 1.016))
-    return _bind(s, foundation, inset, look.trim, d)
+    # Feather the woven border across several texels of the native charts.
+    cloth = _mix(foundation, inset, _step(d,.009))
+    braid = np.maximum(.52*piping, .48*_bell(d-.002,.004))
+    return _mix(cloth, _rgb(look.trim), braid)
 
 
 def _bytes(colors):

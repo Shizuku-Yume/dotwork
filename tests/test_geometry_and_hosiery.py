@@ -197,7 +197,8 @@ def asset_table_check(g):
             ptr, = struct.unpack_from('<Q',out,rec+0xa0)
             offsets = struct.unpack_from(f'<{count}Q',out,32+ptr)
             shoes.append(tuple(out[32+j:out.index(0,32+j)].decode().split('(')[0] for j in offsets))
-        expected = [('AC_968','AC_858'), ('AC_926','AC_858'), ('AC_974',), ('AC_966',)]
+        expected = [('AC_968','AC_858'), ('AC_926','AC_858'),
+                    ('AC_974','AC_834'), ('AC_966','AC_834')]
         print('Synthetic AssetTable readback:', shoes,
               'cover:', covers['CD_027y'], covers['CD_049y'])
         assert shoes == expected

@@ -64,6 +64,8 @@ def check_contracts(track: str = 'all') -> None:
         import wardrobe
         import evening
         import surface_colors
+        import veil
+        import fitted
 
         assert len(evening.DRESSES) == 0, f'evening.DRESSES must be empty, got {evening.DRESSES}'
         assert len(evening.WAISTS) == 0, f'evening.WAISTS must be empty, got {evening.WAISTS}'
@@ -76,8 +78,11 @@ def check_contracts(track: str = 'all') -> None:
         slots = [int(v) for v in skirt_panels.BY_MODEL.values()]
         assert slots == list(range(840, 840 + len(slots))), \
             f'skirt accessory slots must run contiguously from 840: {slots}'
-        assert panels <= wardrobe.CONTINUOUS
-        print(f'[OK] {len(wardrobe.CONTINUOUS)} continuous models, {len(panels)} skirt panels, {len(wardrobe.NATIVE)} native outfits')
+        layers = [*skirt_panels.BY_MODEL.items(), *veil.BY_MODEL.items(), *fitted.BY_MODEL.items()]
+        assert {key for key,_ in layers} == {'CD_'+c for c in wardrobe.CONTINUOUS}
+        assert len({ac for _,ac in layers}) == len(layers) == len(wardrobe.CONTINUOUS)
+        print(f'[OK] {len(panels)} skirts, {len(veil.BY_MODEL)} wraps, '
+              f'{len(fitted.BY_MODEL)} fitted pairs, {len(wardrobe.NATIVE)} native outfits')
 
 
 def check_audit_json() -> None:

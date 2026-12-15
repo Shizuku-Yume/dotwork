@@ -9,6 +9,7 @@ from couture_materials import _bell, _mix, _step
 import hosiery
 import pattern_cut
 import underlayers
+import fitted
 
 
 # Approval is per independent edition, never inferred from a numeric prefix.
@@ -40,7 +41,8 @@ def _upper(code, p, top, bottom):
     # Ray transmission on the fitted side and back gussets. Keep the satin
     # cups and the embroidery on top of the net; the loose drapes use MATB
     # blending instead of this contact-layer composite.
-    if look.mesh or code in ('041','022','022e','022x','022y','054','054y','114','114y'):
+    if 'CD_'+code not in fitted.BY_MODEL and (look.mesh or code in (
+            '041','022','022e','022x','022y','054','054y','114','114y')):
         ground,silk,thread,_ = map(bodice_art._rgb,bodice_art._DESIGNS[code][-4:])
         ground,silk,thread = (a.astype('f') for a in (ground,silk,thread))
         window = _step(dart-.008,.010)*inset

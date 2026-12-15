@@ -1,9 +1,9 @@
-"""Closed skirt overlays (AC_840..854) on the full-leg carrier.
+"""Closed skirt overlays (AC_840..872) on the full-leg carrier.
 
 Each variant gets a fitted band of cloth wrapped on the actual
 CD_007 Mat_Body hip contour — never a painted skirt across the legs. Panels
 borrow hip and thigh weights from the donor through the carrier palette. The cut
-follows couture_materials._LOOKS: hem height, slit side(s) and bias drop,
+uses the hem and bias from couture_materials._LOOKS plus panel-specific vents,
 with bound edges, a real lining and piped facings.
 """
 from __future__ import annotations
@@ -48,45 +48,10 @@ _EXTRA = {
 CODES = '021 021x 034 034y 093 093y 107 107q 145 163'.split() + list(_EXTRA)
 BY_MODEL = {'CD_' + c: str(840 + i) for i, c in enumerate(CODES)}
 
-# Per-edition drape: outward fold depth, A-line flare room, hem curve
-# (shape, amplitude, petal count or hi-lo phase), waistband lift over the
-# shared curve, and an optional flounce tier (tip height, amplitude,
-# angular tilt, phase) folded into the one closed shell.
-_DRAPE = {
-    '021': (.008, .008, ('level', 0., 0.), 0., None),
-    '021x': (.008, .008, ('level', 0., 0.), 0., None),
-    '034': (.004, .005, ('level', 0., 0.), .004, None),
-    '034y': (.004, .005, ('level', 0., 0.), .004, None),
-    '093': (.010, .012, ('level', 0., 0.), 0., None),
-    '093y': (.010, .012, ('level', 0., 0.), 0., None),
-    '107': (.005, .006, ('level', 0., 0.), 0., None),
-    '107q': (.005, .006, ('level', 0., 0.), 0., None),
-    '145': (.008, .010, ('scoop', .008, 0.), 0., None),
-    '163': (.005, .006, ('level', 0., 0.), 0., None),
-    '041': (.010, .012, ('petal', .008, 6.), .002,
-            {'tip': .868, 'amp': .024, 'tilt': .010, 'phase': .55}),
-    '024': (.008, .008, ('level', 0., 0.), .002, None),
-    '024y': (.010, .010, ('level', 0., 0.), 0., None),
-    '037': (.010, .012, ('petal', .008, 5.), 0., None),
-    '037y': (.008, .010, ('petal', .008, 5.), 0., None),
-    '010': (.012, .020, ('petal', .012, 6.), .004, None),
-    '023': (.014, .016, ('hilo', .012, .4), 0., None),
-    '025y': (.010, .014, ('petal', .010, 6.), .002, None),
-    '027y': (.006, .006, ('level', 0., 0.), .004, None),
-    '033y': (.008, .012, ('scoop', .010, 0.), 0., None),
-    '036y': (.008, .010, ('hilo', .008, .4), 0., None),
-    '039y': (.012, .018, ('petal', .012, 6.), 0., None),
-    '044y': (.004, .005, ('level', 0., 0.), .006, None),
-    '048y': (.010, .012, ('level', 0., 0.), 0., None),
-    '050y': (.006, .008, ('level', 0., 0.), .004, None),
-    '052': (.012, .022, ('petal', .014, 7.), 0., None),
-    '052y': (.010, .018, ('scoop', .010, 0.), 0., None),
-    '090': (.010, .016, ('hilo', .010, .4), 0., None),
-    '091': (.008, .010, ('petal', .008, 6.), 0., None),
-    '091y': (.008, .010, ('level', 0., 0.), 0., None),
-    '092y': (.010, .016, ('level', 0., 0.), 0., None),
-    '099y': (.012, .018, ('petal', .010, 7.), .002, None),
-    '114y': (.006, .008, ('scoop', .008, 0.), 0., None),
+# Preserve the existing waist attachment heights, including the yoke edition.
+_WAIST_LIFT = {
+    '034': .004, '034y': .004, '041': .002, '024': .002, '010': .004,
+    '025y': .002, '027y': .004, '044y': .006, '050y': .004, '099y': .002,
 }
 
 # Leave a continuous waistband above the tips of the slits.
@@ -131,50 +96,160 @@ def _sides(slit):
             'both': (-np.pi / 2, np.pi / 2), 'none': ()}[slit]
 
 
-def _hemline(code, look, tab, a):
-    """Per-column hem height: shaped hem curves, bias drop, slit lift."""
-    hem_y = np.full(a.shape, look.hem)
+def _openings(code, look):
+    # Twin vents at the sides of the ceremonial panel; the qipao's
+    # two openings frame its narrower front apron instead.
+    if code == '021':
+        return _sides('both')
+    if code == '107':
+        return (-.82, .82)
+    return _sides(look.slit)
+
+
+def _lobe(a, center, width):
+    """Seam-periodic raised panel, blending back into the ground at ±width."""
+    edge = np.cos(width)
+    return _smooth((np.cos(a - center) - edge) / (1 - edge))
+
+
+def _wave(phase):
+    return .5 + .5 * np.cos(phase)
+
+
+def _facet(phase):
+    """Straight bias edges meeting on a point."""
+    return abs((phase + np.pi) % (2*np.pi) - np.pi) / np.pi
+
+
+def _pattern(code, a, d):
+    """Return hem lift and outward relief in mm, before fitting the waist.
+
+    a is a column of elliptical angles (zero at the front); d a row of
+    distances down the panel, normalized from waist (0) to hem (1).
+    Interleaved peaks and valleys roll the cloth back into the same shell:
+    even the tiered skirts have no dangling or intersecting second skin.
+    """
+    if code == '010':  # five lily bells, each petal tucked under the next
+        petal = _wave(5*a)
+        lip = _wave(5*a + 1.8*d)
+        return 18 - 30*petal, 9 + 16*lip + 7*petal*np.sin(np.pi*d)
+    if code == '021':  # mirrored vents, twin raised channels on the front
+        rib = _lobe(abs(a), .62 + .20*d, .42)
+        return -11 + 27*abs(np.sin(a)), 6 + 14*rib + 4*_wave(4*a)
+    if code == '021x':  # crescent carried diagonally around the side
+        crescent = _lobe(a, -.3 - 1.3*d, 1.7)
+        return 7 + 24*np.cos(a - .76), 6 + 20*crescent + 4*_wave(2*a + d)
+    if code == '023':  # gathered at one side; twist opens into a ruffle
+        turn = a + .86*d*d
+        return 6 + 28*np.sin(a + .4), 7 + (5 + 20*_lobe(a, -.87, 1.8))*_wave(5*turn)
+    if code == '024':  # off-centre apron with a raised placket
+        seam = .73 - .38*d
+        return 24 - 39*_lobe(a, .25, 1.19), 4 + 12*_lobe(a, seam, .39)
+    if code == '024y':  # the two orchid leaves part at the centre
+        leaf = _lobe(abs(a), .22 + .49*d, .65)
+        return 21 - 37*_lobe(abs(a), .71, .78), 7 + 18*leaf + 6*_wave(3*a)
+    if code == '025y':  # icicle points with a ridge on each face
+        blade = _facet(5*a + .4)
+        return 40*blade - 19, 8 + 18*(1 - blade) + 5*_wave(5*a - 3*d)
+    if code == '027y':  # pressed, inward-facing pleat pair
+        tuck = _lobe(abs(a), .42 + .10*d, .35)
+        return 12 - 23*_lobe(a, 0, .94), 3 + 20*tuck + 3*_wave(2*a)
+    if code == '033y':  # bias riding tails, scooped away from the front
+        train = _lobe(a, np.pi - .38, 1.54)
+        return 29 - 56*train, 6 + 17*train + 6*_wave(3*a + d)
+    if code == '034':  # fitted pencil with a single narrow kick fold
+        kick = _lobe(a, 1.05 - .33*d, .41)
+        return -7 + 12*np.sin(a), 2 + 8*kick
+    if code == '034y':  # fan ribs spread from a common front pleat
+        fan = _lobe(a, .13, 1.43)*_wave(9*np.sin(a - .13)/(.55 + .72*d))
+        return 18 - 34*_lobe(a, .13, 1.53), 7 + 20*fan + 4*_wave(3*a)
+    if code == '036y':  # eight slanting knife pleats
+        return 3 + 19*np.sin(a - .66), 5 + 20*_facet(8*(a - .39*d))
+    if code == '037':  # fine crepe, light on the lifted side
+        drift = _lobe(a, -1.18, 1.78)
+        return 16 - 25*drift + 7*np.cos(5*a), 7 + (7 + 14*drift)*_wave(7*a + 1.3*d)
+    if code == '037y':  # two staggered rows of orchid petals
+        lip = .59 + .09*np.cos(3*a)
+        tier = _smooth(1 - abs(d - lip)/.21)
+        return 8 - 23*np.cos(3*a + 1.2), 6 + 20*tier + 9*_wave(3*a + 1.2)
+    if code == '039y':  # short bell, softly turned scallops
+        bell = np.sin(np.pi*.82*d)
+        return 27 - 15*np.cos(6*a), 6 + 19*bell + 10*_wave(6*a)
+    if code == '041':  # twin rear wings, scalloped lace below the velvet lip
+        wing = _lobe(abs(a), 2.43, .93)
+        tier = _smooth(1 - abs(d - (.68 - .06*wing))/.18)
+        return 19 - 34*wing - 4*np.cos(6*a), 6 + 17*wing + 15*tier + 6*_wave(6*a)
+    if code == '044y':  # unequal leather laps and a sharp diagonal turn
+        edge = _facet(a - .58 + 1.43*d)
+        lap = np.minimum(64*_facet(a + .85), 42*_facet(a - 1.13) + 9)
+        return lap - 7, 4 + 16*_smooth(1 - edge/.16)
+    if code == '048y':  # alternating long and short leaf points
+        teeth = _facet(6*a)
+        return 34*teeth - 12 - 12*np.cos(3*a), 5 + 18*_wave(6*a + 2*d) + 5*_wave(3*a)
+    if code == '050y':  # inverted box pleats with widening flat faces
+        valley = _smooth((_facet(5*a) - (.42 - .27*d))/.18)
+        return 19 - 28*np.minimum(1., 1.5*_facet(5*a)), 4 + 18*valley
+    if code == '052':  # swept, overlapping white feather arcs
+        plume = _wave(4*a - 2.3*d*d)
+        return 1 - 22*np.cos(2*a + .6), 9 + 16*plume + 5*_wave(4*a - 3.1*d)
+    if code == '052y':  # cascading broken ridges
+        fall = _facet(4*a - .86)
+        return 44*fall - 18 - 8*np.cos(a + .58), 7 + 19*_facet(4*a + 1.7*fall - 2.2*d)
+    if code == '090':  # overlapping tulip tips turning up at the front
+        petal = _lobe(abs(a), .95 - .45*d, .74)
+        return -8 + 45*_lobe(a, 0, 1.15), 7 + 18*petal + 5*_wave(2*a)
+    if code == '091':  # layered bud: full mid-panel, turned-in hem
+        bud = _wave(4*a + 2*d)*np.sin(np.pi*d)
+        return 3 - 16*np.cos(4*a), 6 + 21*bud + 6*_wave(4*a - 2*d)
+    if code == '091y':  # two fine, offset porcelain steps
+        step = .06*np.sin(3*a)
+        tier = _smooth(1 - abs(d - .43 - step)/.18) + _smooth(1 - abs(d - .83 + step)/.16)
+        return 15 + 9*np.cos(3*a), 5 + 19*tier + 3*_wave(3*a)
+    if code == '092y':  # unequal sails, filled on opposing biases
+        sail = _lobe(a, -.55 + .8*d, 1.27)
+        return -14 + 51*_facet(2*a + 1.2), 5 + 22*sail + 13*_lobe(a, 2.6 - .5*d, 1.1)
+    if code == '093':  # rose gathering pulled tight on the right
+        gather = _lobe(a, .74, 1.55)
+        return 26*_lobe(a, .77, 1.3), 6 + 21*gather*_wave(7*a - 3*d) + 5*_wave(2*a)
+    if code == '093y':  # flight on the bias, with a rolled free edge
+        flight = _lobe(a, -.83, 1.44)
+        curl = _smooth(1 - abs(d - .84)/.18)
+        return -3 + 52*flight, 7 + 14*curl + (7 + 16*flight)*_wave(3*a + 2*d)
+    if code == '099y':  # intersecting mountain and valley folds
+        diamond = np.abs(_facet(5*a) - _facet(2*np.pi*d))
+        return 36*_facet(5*a) - 15, 7 + 21*diamond
+    if code == '107':  # straight front flap between the two slits
+        welt = _lobe(abs(a), .68, .29)
+        return -6 + 19*_smooth((abs(a) - .58)/.57), 4 + 10*welt + 3*_wave(2*a)
+    if code == '107q':  # tail swept to one side, opening into three plumes
+        tail = _lobe(a, 2.16, 1.12)
+        return 37 - 45*tail, 6 + tail*(12 + 14*_wave(6*a + 3*d))
+    if code == '114y':  # inverted V between two long rear tails
+        split = _smooth(1 - (np.pi - abs(a))/.55)
+        tails = _lobe(abs(a), 2.52, .63)
+        return 10 + 33*split - 25*tails, 5 + 17*_lobe(abs(a), 2.37 + .2*d, .61)
+    if code == '145':  # long rear helix
+        spiral = _wave(3*a - 4.7*d)
+        return 22 + 29*np.cos(a), 8 + (17 - 7*np.cos(a))*spiral
+    if code == '163':  # slanted, hinged pages with one free edge apiece
+        fold = _facet(4*a - 2.5*d)
+        return 7 + 32*_facet(4*a - 2.5), 6 + 19*fold**2
+    raise KeyError(code)
+
+
+def _drape(code, look, tab, a, t):
+    lift, fold = _pattern(code, a[:, None], 1 - t[None, :])
+    hem_y = look.hem + .001*lift[:, 0]
     if look.accent == 'bias':
-        r0, _, cx0, _ = tab.sample(a, hem_y)
-        hem_y = hem_y + .070 * (cx0 + r0 * _AR * np.sin(a))
-    shape, amp, par = _DRAPE[code][2]
-    if shape == 'petal':
-        hem_y += amp * (0.5 - 0.5 * np.cos(par * a))
-    elif shape == 'hilo':
-        hem_y += amp * np.cos(a - par)
-    elif shape == 'scoop':
-        hem_y += amp * np.abs(np.sin(a))
-    for side in _sides(look.slit):
+        r0, _, cx0, _ = tab.sample(a, np.full_like(a, look.hem))
+        hem_y += .070 * (cx0 + r0 * _AR * np.sin(a))
+    for side in _openings(code, look):
         hem_y = np.maximum(hem_y, _SLIT_Y - abs(a - side) / _SLIT_K)
-    return hem_y
+    return hem_y, fold
 
 
 def _topline(code, a):
-    return _top(a) + _DRAPE[code][3]
-
-
-def _relief(code, level, a, y, t):
-    """Radius above the eased contour: pleat folds, hem flare, flounce tier.
-
-    Folds only ever push cloth outwards, so the eased minimum gap over the
-    painted body relief (<=1.3 mm) survives at every crease. The fold count
-    and sweep track the painted pleats in skirt_art._CUTS; far LODs thin the
-    wave count rather than alias it.
-    """
-    fold, flare, _, _, flounce = _DRAPE[code]
-    env = _smooth((.945 - y) / .14)      # free at the hem, fitted waistband
-    pleats, _, sweep, _ = skirt_art._CUTS[code]
-    p_eff = min(pleats, max(4, _DENSITY[level][0] // 3))
-    amp = fold * min(1., p_eff / pleats + .3)
-    extra = flare * env + amp * (0.5 + 0.5 * np.cos(
-        p_eff * (a + sweep * (1 - t) ** 2))) * env
-    if flounce:
-        tip = flounce['tip'] + flounce['tilt'] * np.cos(a - flounce['phase'])
-        over = np.where(y >= tip, 1 - _smooth((y - tip) / .07),
-                        _smooth((y - (tip - .016)) / .016))
-        extra = extra + flounce['amp'] * over
-    return extra
-
+    return _top(a) + _WAIST_LIFT.get(code, 0.)
 
 
 def _segments(p, faces, wy, y):
@@ -319,25 +394,20 @@ def _shell(code, look, level, tab):
     # clipping triangles independently (which leaves unshared cut vertices).
     na, nr = _DENSITY[level]
     a = np.linspace(-np.pi, np.pi, na + 1)
-    for side in _sides(look.slit):
+    for side in _openings(code, look):
         a = np.concatenate((a,[side + d for d in (-.32,-.15,-.05,0.,.05,.15,.32)]))
     a = np.unique(np.round(a, 10))
     a[0], a[-1] = -np.pi, np.pi
     na = len(a)-1
-    hem_y = _hemline(code, look, tab, a)
-    top = _topline(code, a)
     trow = np.linspace(0., 1., nr)
-    flounce = _DRAPE[code][4]
-    if flounce:
-        # Extra shared rows through the tier lip keep the fold crisp. The
-        # angular tilt stays narrower than the relief ramp, so these land
-        # inside the crease band at every column.
-        hem_mid = float(np.median(hem_y))
-        span = max(float(np.median(top)) - hem_mid, 1e-3)
-        for d in (-.016, .003):
-            ti = (flounce['tip'] + d - hem_mid) / span
-            if .02 < ti < .98 and np.abs(trow - ti).min() > .012:
-                trow = np.sort(np.concatenate((trow, [ti])))
+    if code == '041':
+        # Keep the original 20/15/14/10/9 rows, independent of the new
+        # wing drop: the upper yoke shares the very same triangle budget.
+        for lip in (.255, .39):
+            if np.abs(trow - lip).min() > .012:
+                trow = np.sort(np.append(trow, lip))
+    hem_y, fold = _drape(code, look, tab, a, trow)
+    top = _topline(code, a)
     nr = len(trow)
     tt = np.tile(trow, (na + 1, 1))
     y = hem_y[:, None] + (top - hem_y)[:, None] * tt
@@ -354,7 +424,9 @@ def _shell(code, look, level, tab):
     waist = _smooth((yy - .91) / .04)
     step = np.repeat((top - hem_y) / (nr - 1), nr)
     ease += (.5 * step * half_step + .004 * (18 / _DENSITY[level][0])**2) * waist
-    ease += _relief(code, level, aa, yy, ttf)
+    # Only positive relief outside the eased lining. Compress it at
+    # raised openings, without disturbing the shared waist compensation.
+    ease += .001 * np.broadcast_to(fold, y.shape).ravel() * _smooth((.945 - yy) / .115)
     dx, dz = _AR * np.sin(aa), np.cos(aa)
     pos = np.stack((cx + (r + ease) * dx, yy, cz + (r + ease) * dz), 1)
     grid = np.arange(len(aa)).reshape(na+1,nr)
@@ -403,13 +475,20 @@ def _geom(code, look, level, tab, car_map):
         w[:,car_map['Jnt_C_Hip']] = 1-leg
         w[:,car_map['Jnt_L_Leg1']] = leg*share
         w[:,car_map['Jnt_R_Leg1']] = leg*(1-share)
+    # Keep both UV endpoints, but weld their geometry and lighting exactly.
+    rows = np.count_nonzero(aa == -np.pi)
+    pos[-rows:] = pos[:rows]
+    w[-rows:] = w[:rows]
     n_shell = _normals(pos, faces)
+    seam = n_shell[:rows] + n_shell[-rows:]
+    n_shell[:rows] = n_shell[-rows:] = seam / np.linalg.norm(seam, axis=1, keepdims=True)
 
     # Lining: same cut, slid inward along the contour ray, reversed winding.
     n0 = len(pos)
     lpos = pos.copy()
     lpos[:,0] -= _LINING_IN * _AR * np.sin(aa)
     lpos[:,2] -= _LINING_IN * np.cos(aa)
+    lpos[-rows:] = lpos[:rows]
 
     # Bound edges bridge shell and lining along hem, slit and waistband.
     bedges = _boundary(faces)
@@ -484,7 +563,7 @@ def _atlas(code, look, tab):
         U, V = np.meshgrid(us[mu], vs[mv])
         a = -np.pi + np.clip((U - u_lo) / (u_hi - u_lo),0.,1.) * 2 * np.pi
         t = np.clip((V - .06) / .92, 0., 1.)
-        hy = _hemline(code, look, tab, a[0])
+        hy, fold = _drape(code, look, tab, a[0], t[:, 0])
         y = hy + t * (_topline(code, a[0]) - hy)
         r, _, cx, cz = tab.sample(a.ravel(), y.ravel(), weights=False)
         r = r.reshape(a.shape)
@@ -503,7 +582,7 @@ def _atlas(code, look, tab):
             if code == '041':
                 thread = np.zeros(a.shape, np.float32)
                 trim = .55 * trim + .45 * cm._rgb('743452')
-            cloth = skirt_art.decorate(code, a, t, cloth, trim, thread)
+            cloth = skirt_art.decorate(code, a, t, cloth, trim, fold.T, thread)
         d = np.minimum(np.abs(y - hy), np.abs(_topline(code, a) - y))
         cloth = cm._mix(cloth.reshape(-1, 3), trim.reshape(-1, 3),
                         cm._step(.0018 - d.ravel(), .0014)).reshape(a.shape + (3,))

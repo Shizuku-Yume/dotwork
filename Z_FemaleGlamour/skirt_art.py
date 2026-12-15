@@ -26,15 +26,17 @@ _CUTS = {
 }
 
 
-def decorate(code, angle, t, cloth, trim, thread=None):
+def decorate(code, angle, t, cloth, trim, fold_mm, thread=None):
     pleats, repeat, sweep, style = _CUTS[code]
     silk, metal, gem = map(_rgb, _DESIGNS[code][-3:])
     a = angle.astype('f') + sweep * (1-t.astype('f'))**2
     y = t.astype('f')*145
     wave = np.cos(pleats*a)
-    # Fold shadows sharpen towards the hem. The free edge has a separate
-    # embroidered facing, not a flat strip of reflected light.
-    out = cloth*(1 + ((.11*wave-.21*((1-wave)/2)**6)*(1-.004*y))[:,:,None])
+    # Use the actual cut for the broad highlights. The finer weave can
+    # cross a fold, but no longer paints fictitious full-depth pleats.
+    ridge = np.tanh((fold_mm - fold_mm.mean(axis=1, keepdims=True))/9.)
+    light = (.18*ridge + .035*wave) * (1 - t)
+    out = cloth*(1 + light[:, :, None])
     def sew(distance, dye, strength=1.):
         w = np.clip(.5+distance/1.5,0,1)
         out[:] += (dye-out)*(w*strength)[:,:,None]

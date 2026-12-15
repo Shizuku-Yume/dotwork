@@ -10,6 +10,7 @@ import couture_materials as cm
 import hosiery
 import surface_colors as surface
 import pattern_cut
+import fitted
 
 
 EXCLUDED = set('025 039 048 033 036 044'.split())
@@ -253,6 +254,31 @@ class SurfaceTests(unittest.TestCase):
         p[:,1] = pattern_cut.edges('044y',p)[2]-.002
         actual = surface.shade('044y',p,p)
         self.assertGreater(distance(actual,cm.LIGHTSKIN_RGB['044y']).min(),80)
+
+    def test_fitted_textile_separates_from_the_lining(self):
+        # Both pieces must transmit the backing. The upper binding should
+        # remain opaque and the stocking below the cut must not be tinted.
+        for key in fitted.BY_MODEL:
+            code = key[3:]
+            with self.subTest(code=code):
+                p,n = torso(1.2, np.linspace(-np.pi,np.pi,129))
+                hi,lo,_ = pattern_cut.edges(code,p)
+                p[:,1] = (hi+lo)*.5
+                rim = p.copy()
+                rim[:,1] = hi-.002
+                q = arc(np.linspace(-.12,.12,91),np.linspace(.80,.95,45)[:,None],.064)
+                pts = np.vstack((rim,p,q,arc(.12,.735,.035)))
+                normals = np.vstack((n,n,np.tile([0.,0.,1.],(len(q)+1,1))))
+                h = np.empty(len(pts),'f')
+                rgb = surface.shade(code,pts,normals,relief=h)
+                base,layer = fitted._separate(code,pts,normals,rgb,h)
+                np.testing.assert_array_equal(layer[:len(rim),3],255)
+                self.assertEqual(layer[-1,3],0)
+                np.testing.assert_array_equal(base[-1],rgb[-1])
+                for section in (slice(len(p),2*len(p)),slice(2*len(p),-1)):
+                    a = layer[section,3]
+                    contrast = distance(base[section], layer[section,:3])
+                    self.assertGreater(np.count_nonzero((a>25)&(a<220)&(contrast>20)),8)
 
     def test_join_and_meridian_are_covered(self):
         p = arc(np.linspace(-.012, .012, 13), np.linspace(.783, .861, 33)[:, None], .012)

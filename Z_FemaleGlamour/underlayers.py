@@ -6,12 +6,32 @@ from couture_materials import _bell, _mix, _rgb, _step
 import hosiery
 
 
-def _pattern(look, x, y, z, waist, tights):
+# Tape depth, inset at the front, sweep of the facing, embroidery.
+# Both geometry and the two material passes use the same paper pattern.
+_PIECES = {
+    c: spec for codes, spec in (
+        ('010 025y 037 091y 099', (.016, .018, .004, 'pearl')),
+        ('021 027y 034 049 092y 114', (.009, -.006, .010, 'lancet')),
+        ('021x 024 037y 052 097y 113', (.014, .012, -.004, 'leaf')),
+        ('022 033y 050y 090y 107q 145', (.011, -.003, .014, 'flame')),
+        ('022e 027 031y 041 091 099y', (.017, .010, .008, 'bow')),
+        ('022x 023q 039y 048y 054 100', (.008, .004, .017, 'leaf')),
+        ('022y 023 036y 044y 049y 098 163', (.014, -.008, -.005, 'flame')),
+        ('023y 034y 050 052y 093 114y', (.011, .014, .002, 'lancet')),
+        ('024y 031 054y 090 092 093y 097 107', (.012, .001, .009, 'pearl')),
+    ) for c in codes.split()
+}
+
+
+def _pattern(code, x, y, z, waist, tights):
+    look = cm._LOOKS[code]
+    tape, inset, sweep, _ = _PIECES[code]
     # Use the horizontal distance, not azimuth about the pelvis. Near the
     # inseam the two thighs are separate charts and azimuth turns back on itself.
     back = _step(-z-.008,.055)
     u = np.clip(x/.148,0,1)
     band = waist - (.061-.016*u if tights else 0.)
+    band -= sweep*(1-back)*_bell(x,.058)
     arch = .016 + .071*_step(y-.881,.128) + .043*_step(y-.922,.052)
     if look.back_cut == 'thong':
         rear = .014 + .053*_step(y-.914,.086)
@@ -20,11 +40,12 @@ def _pattern(look, x, y, z, waist, tights):
     else:
         rear = .022 + .107*_step(y-.866,.142)
     width = arch+(rear-arch)*back
+    width += inset*_step(y-.86,.085)*(1-.62*back)
     # The diagonal facings end in the elastic rather than a second detached
     # strip. Blend the gusset into the inner join before drawing the trim.
     edge = (width-x)*.77
     depth = band-y
-    edge = np.maximum(edge, (.012-depth)*.75)
+    edge = np.maximum(edge, (tape-depth)*.75)
     return np.minimum(edge, y-.766), depth, back
 
 
@@ -37,7 +58,7 @@ def shape_lower(code, mesh, cloth):
     tights = hosiery.LOOK[code].top is None
     curve = np.clip(abs(x)/.128,0,1)**1.4
     waist = .988+.012*curve if tights else .928+.022*curve
-    edge,depth,_ = _pattern(cm._LOOKS[code],abs(x),y,z,waist,tights)
+    edge,depth,_ = _pattern(code,abs(x),y,z,waist,tights)
     raised = .00087+.00038*_bell(edge-.003,.004)
     lift = raised*_step(edge,.010)*_step(depth,.010)*_step(y-.798,.028)*_step(waist-y-.027,.018)
     # Identical position-based displacement on either side of every UV seam.
@@ -91,7 +112,8 @@ def lower(code, s, legs, waist):
     lining = cm._textile(s,look.lining,'satin')
     trim = _rgb(look.trim)
     silk = _rgb(look.main)
-    edge,depth,back = _pattern(look,x,y,z,waist,cuff is None)
+    tape, inset, sweep, style = _PIECES[code]
+    edge,depth,back = _pattern(code,x,y,z,waist,cuff is None)
     if cuff is None:
         legs, relief = _stocking(code,s,legs,waist)
     else:
@@ -111,12 +133,21 @@ def lower(code, s, legs, waist):
     panel = _step(outside,.002)
     shadow = _bell(outside+.0025,.0032)*_step(outside+.008,.002)
     legs *= (1-.27*shadow)[:,None]
-    elastic = _step(.011-depth,.002)
+    elastic = _step(tape-depth,.002)
     facing = _step(.017-opening,.003)*(1-elastic)
     thread = _lace(s.side,depth,165.)
+    if style == 'leaf':
+        leaf = np.hypot((x-.032-.34*(depth-.026))/.008, (depth-.026)/.018)
+        thread = np.maximum(.53*thread,_bell(leaf-.82,.18))
+    elif style == 'lancet':
+        thread = _bell(.028-x-.54*(depth-tape),.0018)*(1-elastic)
+    elif style == 'flame':
+        thread = _bell(x-.015-.008*np.cos(126*depth),.0025)*_step(.064-depth,.012)
+    elif style == 'pearl':
+        thread = np.maximum(.58*thread,_bell(np.sin(255*s.side),.51)*_bell(depth-tape-.004,.0025))
     # Alternate bias of the side lace with a satin centre panel. A dark
     # double fold and a thin light-catching roll make the opening readable.
-    diagonal = x-.019-.55*(y-.827)
+    diagonal = x-.019-inset*.5-(.55+9*sweep)*(y-.827)
     side = _step(diagonal,.006)*_step(depth-.010,.003)
     base = _mix(lining,silk,.42*side)
     fold = _bell(diagonal+.002,.0035) * (1-elastic)
@@ -130,7 +161,13 @@ def lower(code, s, legs, waist):
     base = _mix(base,trim,np.maximum(.90*cord,.6*pick))
     base *= (1-.32*_bell(depth-.013,.0024)+.13*_bell(depth-.006,.002))[:,None]
     # A folded centre ornament sits over the tape, with a dark cast shadow.
-    d = np.hypot(x/.012,(depth-.007)/.011)
+    if style == 'bow':
+        d = np.minimum(np.hypot(x/.005,(depth-.008)/.007),
+                       np.hypot((x-.012)/.010,(depth-.008)/.006))
+    elif style == 'pearl':
+        d = np.hypot(x,depth-.006)/.0048
+    else:
+        d = x/.008 + abs(depth-.006)/.010
     knot = _step(1-d,.20)*(1-back)
     base = _mix(base,trim,knot)
     base = _mix(base,silk,knot*_step(.70-d,.15))
