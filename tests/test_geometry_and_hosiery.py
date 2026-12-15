@@ -41,7 +41,7 @@ class HosieryTests(unittest.TestCase):
                          {'039y', '092', '092y', '100'})
         for c, look in sorted(hosiery.LOOK.items()):
             finishes.add(look.finish)
-            sample = swatch(c)
+            sample = swatch(c,limits=(.805,min(.53,look.top-.08) if look.top else .53))
             self.assertEqual(sample.dtype, np.uint8)
             luminance = sample[-1].astype(float)@[.2126, .7152, .0722]
             delta = luminance[len(luminance)//2] - max(luminance[0], luminance[-1])
@@ -101,7 +101,7 @@ class HosieryTests(unittest.TestCase):
             self.assertLess(int(front[2].sum()), int(scallop[2].sum()), c)
             self.assertLess(int(front[4].sum()), int(front[0].sum()), c)
             np.testing.assert_array_equal(front[-1], materials.LIGHTSKIN_RGB[c])
-        print('Pearl opacity: 20D 0.25 / 25D 0.30; 34 scalloped cuffs bounded to 45 mm.')
+        print('Pearl opacity: 20D 0.25 / 25D 0.30; scalloped cuffs bounded to 45 mm.')
 
     def test_native_islands(self):
         stock = Image.new('L', (1024, 1024))

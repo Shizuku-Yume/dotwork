@@ -4,6 +4,7 @@ from __future__ import annotations
 from compression import zstd
 from functools import cache
 import os
+import sys
 from pathlib import Path
 import struct
 import subprocess
@@ -12,15 +13,16 @@ import numpy as np
 from PIL import Image
 
 import couture_materials as cm
+import hosiery
 import couture_shoes
 import daywear
+import native_fit
+import pattern_cut
 import surface_colors
 
 CODES = cm.ADULT_CODES | cm.YOUTH_CODES
-# Keep the story-specific missing arm and early outfits on their own intact
-# meshes. No external accessory is ever necessary to complete a limb.
-NATIVE = cm.YOUTH_CODES | {'033', '036', '044', '022'}
-FORMAL = {'024', '024y', '037', '037y', '041'}
+# Retain the original early-chapter outfits, separate from their later cuts.
+NATIVE = frozenset(hosiery.DAY_SOCKS)
 CONTINUOUS = CODES - NATIVE
 
 
@@ -156,24 +158,8 @@ def _color(g, code):
         part = samples[i:i+131072]
         xyz, normal = part[:,:3], part[:,3:6]
         take = indices[i:i+len(part)]
-        active = (part[:,6]<.5) & (xyz[:,1]<1.379)
-        if code in FORMAL:
-            # Opaque, continuous two-tone cloth from the collar to the shoe.
-            q = xyz[active]
-            look = cm._LOOKS[code]
-            s = cm._Surface(q, np.full(q.shape,140,'u1'))
-            trim = .004 - abs(q[:,1]-1.15-.38*abs(q[:,0]))
-            sash = .018 - abs(q[:,1]-1.01)
-            fabric = cm._textile(s, look.main, 'satin')
-            fabric[q[:,1]<.90] = cm._rgb(look.lining)
-            # Finish the sleeve on a continuous curve inside the shoulder
-            # chart, not on the stair-stepped boundary between draw calls.
-            armhole = .112 + 1.55*np.maximum(1.30-q[:,1],0) - abs(q[:,0])
-            trim = np.maximum.reduce((trim,sash,.003-abs(armhole-.003)))
-            dyed = cm._mix(fabric,cm._rgb(look.trim),cm._step(trim))
-            rgb[take[active]] = cm._bytes(cm._mix(cm.LIGHTSKIN_RGB[code],dyed,cm._step(armhole)))
-        else:
-            rgb[take[active]] = surface_colors.shade(code, xyz[active], normal[active])
+        active = (part[:,6]<.5) & (xyz[:,1]<1.345)
+        rgb[take[active]] = surface_colors.shade(code, xyz[active], normal[active])
     for dst,src in gutter:
         rgb[dst] = rgb[src]
     return Image.fromarray(rgb.reshape(2048,2048,3)).convert('RGBA')
@@ -218,24 +204,12 @@ def _fits(ld, faces):
     return faces.size<=ld['idx_cnt'] and len(np.unique(faces))<=ld['end_v']-ld['first_v']
 
 
-def _partition(level, skin, cloth):
-    p, _, _, f = level[:4]
-    centers = p[f].mean(1)
-    # Keep the native head seam. Smaller skin buffers can move whole arms
-    # or hands to the matching colour chart; never truncate either draw.
-    for width in (.176,.46,1.):
-        body = (abs(centers[:,0])>width) | (centers[:,1]>1.391)
-        if _fits(skin,f[body]) and _fits(cloth,f[~body]):
-            return f[body],f[~body]
-    raise ValueError('No lossless partition fits the target LOD')
-
-
 def _frame(v, handed):
     x,y,z = (np.rint(np.clip(v,-1,1)*511).astype('i').astype('u4') & 1023).T
     return (handed<<30) | (z<<20) | (y<<10) | x
 
 
-def _pack(g, buf, shape, li, level, faces, remap, inv, cover):
+def _pack(g, buf, shape, li, level, faces, remap, inv, cover, colors=None):
     ld, vb = shape['lods'][li],shape['vb']
     v, idx = np.unique(faces.ravel(), return_inverse=True)
     p,n,uv,ib,w,t,sign = (level[j][v] for j in (0,1,2,4,5,6,7))
@@ -270,7 +244,7 @@ def _pack(g, buf, shape, li, level, faces, remap, inv, cover):
     store('_i0','u1',ib.shape[1],ib)
     store('_w0','<f4',w.shape[1],w)
     store('_u0','<f2',2,uv)
-    store('_c0','u1',4,(128,13,0,255))
+    store('_c0','u1',4,(128,13,0,255) if colors is None else colors[v].view('u1').reshape(-1,4))
     dt = ('u1','<u2','<u4')[ld['idx_fmt']]
     np.frombuffer(buf,dt,idx.size,ld['idx_off'])[:] = idx
     ctr,ext,rad = g.compute_smooth_bounds(p,idx,ib,w,inv)
@@ -284,6 +258,7 @@ def fit(g,buf,code,bones,palette,shapes,cover):
     bo = buf.index(b'BNTX')
     key = f'CD_{code}_BC'
     if code in NATIVE:
+        native_fit.fit(g,sys.modules[__name__],buf,code,bones,palette,shapes,cover)
         # Dye the intact garment, preserving its folds and material detail.
         image = g.bntx_decode_img(buf,key,bo)
         pixels = np.array(image)
@@ -313,8 +288,11 @@ def fit(g,buf,code,bones,palette,shapes,cover):
         struct.pack_into('<Q',buf,sh['fshp_off']+0x20,shadow['bone_ptr'])
         struct.pack_into('<H',buf,sh['fshp_off']+0x58,len(inv))
     levels = _source(g)[2]
-    for j, level in enumerate(levels):
-        body,cloth = _partition(level,skin['lods'][j],dress['lods'][j])
+    if code == '022':
+        levels = [pattern_cut.single_shoulder(level) for level in levels]
+    panels = [pattern_cut.cut(code,level) for level in levels]
+    pattern_cut.layout(buf,skin,dress,panels)
+    for j,(level,body,cloth) in enumerate(panels):
         _pack(g,buf,skin,j,level,body,remap,inv,cover)
         _pack(g,buf,dress,j,level,cloth,remap,inv,cover)
     level = next(l for l in levels if _fits(shadow['lods'][0],l[3]))

@@ -1,6 +1,6 @@
-"""Closed slitted micro-skirt overlays (AC_840..849) on the full-leg carrier.
+"""Closed skirt overlays (AC_840..854) on the full-leg carrier.
 
-The ten slit variants get a real fitted band of cloth wrapped on the actual
+Each variant gets a fitted band of cloth wrapped on the actual
 CD_007 Mat_Body hip contour — never a painted skirt across the legs. Panels
 borrow hip and thigh weights from the donor through the carrier palette. The cut
 follows couture_materials._LOOKS: hem height, slit side(s) and bias drop,
@@ -8,18 +8,21 @@ with bound edges, a real lining and piped facings.
 """
 from __future__ import annotations
 
+from dataclasses import replace
 import numpy as np
 from PIL import Image
 
 import couture_materials as cm
+import skirt_art
 
-CODES = '021 021x 034 034y 093 093y 107 107q 145 163'.split()
+# A separate skirt replaces the former single-colour full-length suit.
+_EXTRA = {
+    '041': ('230f29','velvet','right'),
+    '024': ('121321','satin','left'), '024y': ('252035','velvet','both'),
+    '037': ('391339','silk','right'), '037y': ('301933','satin','left'),
+}
+CODES = '021 021x 034 034y 093 093y 107 107q 145 163'.split() + list(_EXTRA)
 BY_MODEL = {'CD_' + c: str(840 + i) for i, c in enumerate(CODES)}
-assert len(BY_MODEL) == 10
-assert sorted(BY_MODEL.values()) == [str(a) for a in range(840, 850)]
-# The _LOOKS contract is exact: these and only these carry a slitted overlay.
-assert set(CODES) == {c for c, l in cm._LOOKS.items()
-                      if getattr(l, 'slit', '') and getattr(l, 'skirt', '')}
 
 # Leave a continuous waistband above the tips of the slits.
 _SLIT_Y = .936
@@ -327,7 +330,7 @@ def _geom(look, level, tab, car_map):
     return P, N, UV, I, Ib, Wb
 
 
-def _atlas(look, tab):
+def _atlas(code, look, tab):
     """1024² BC: fitted cloth on the shell chart, lining chart, piped edges."""
     size = 1024
     us = (np.arange(size) + .5) / size
@@ -365,6 +368,8 @@ def _atlas(look, tab):
                         .reshape(-1, 3))
         cloth = cm._textile(s, dye, fabric).reshape(a.shape + (3,))
         trim = cm._textile(s, look.trim, 'satin').reshape(a.shape + (3,))
+        if not inset:
+            cloth = skirt_art.decorate(code, a, t, cloth, trim)
         d = np.minimum(np.abs(y - hy), np.abs(_top(a) - y))
         cloth = cm._mix(cloth.reshape(-1, 3), trim.reshape(-1, 3),
                         cm._step(.0018 - d.ravel(), .0014)).reshape(a.shape + (3,))
@@ -384,7 +389,7 @@ def _atlas(look, tab):
 
 
 def build(g, carrier, inv):
-    """Emit AC_840..849 — one closed slitted overlay per slit variant."""
+    """Emit one closed, fully bound overlay per skirt edition."""
     from compression import zstd
     bones, m2b, _ = g.parse_bfres_all_lods(carrier)
     car_map = {bones[m2b[i]]: i for i in inv}   # joint name -> carrier palette
@@ -396,6 +401,9 @@ def build(g, carrier, inv):
             for lv in range(5)]
     for code in CODES:
         look = cm._LOOKS[code]
+        if code in _EXTRA:
+            dye,fabric,slit = _EXTRA[code]
+            look = replace(look,skirt=dye,skirt_fabric=fabric,slit=slit,hem=.81)
         lods = [_geom(look, lv, tabs[lv], car_map) for lv in range(5)]
         g.write_skinned_ac_shoe('AC_' + BY_MODEL['CD_' + code], carrier, inv,
-                                lods, _atlas(look, tabs[0]))
+                                lods, _atlas(code,look,tabs[0]))

@@ -162,6 +162,10 @@ def _pump(m, code):
         stations[3:9, 6] -= [3, 8, 11, 10, 7, 3]
     if code == '920':
         stations[:6, 6] += [13, 12, 8, 5, 2, 0]
+    # A continuous vamp sits over the whole forefoot. Straps and bows are
+    # decoration only; even the coarsest LOD closes before the toe joint.
+    stations[:,5] = np.minimum(stations[:,5],np.interp(stations[:,0],[18,38,55,68],[82,55,25,0]))
+    stations[:,6] = np.maximum(stations[:,6],np.interp(stations[:,0],[0,38,55,68,87,117,180],[0,64,59,54,46,40,18]))
     if m.level >= 3:
         stations = np.delete(stations, [3, 5, 11, 13, 15], axis=0)
     steps = [7, 6, 5, 4, 3][m.level]

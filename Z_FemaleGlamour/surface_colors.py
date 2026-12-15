@@ -1,7 +1,6 @@
-"""Bake one continuous, adult-only bind-space layer. +Y up, +Z front, metres.
+"""Bake fabric colours on the garment side of each geometric cut.
 
-The caller supplies only the torso and legs. Never sample the old costume
-atlas: its folds, armour and accessories are unrelated to this surface.
+Off-panel samples supply mip gutters only. The game shades exposed skin.
 """
 from __future__ import annotations
 
@@ -11,49 +10,21 @@ import numpy as np
 
 import couture_materials as cm
 import hosiery
+import bodice_art
+import pattern_cut
 
 
 # Approval is per independent *edition*, not per character or AC number.
 # New editions and variants sharing an early costume are not opted in.
 CODES = frozenset("""
-010 021 021x 022 022e 022x 022y 023 023q 023y 025y 027 027y
+010 021 021x 022 022e 022x 022y 023 023q 023y 024 024y 025y 027 027y
+037 037y 041
 031 031y 033y 034 034y 036y 039y 044y 048y 049 049y 050 050y
 052 052y 054 054y 090 090y 091 091y 092 092y 093 093y 097 097y
 098 099 099y 100 107 107q 113 114 114y 145 163
 """.split())
 
 _BATCH = 65536
-
-
-def _pattern(xyz):
-    """Pin the front pattern to physical widths rather than shell depth.
-
-    V2 authors its patterns on a 140 x 110 mm ellipse. Project the centre
-    front onto that drafting block: a deeper fold must not bend a 7 mm
-    strap sideways. Let the fabric wrap around the actual flanks and back.
-    All coordinates are local to one sample, including at UV island edges.
-    """
-    x, y, z = xyz.T
-    a = np.abs(x)
-    front = cm._step(z - .030, .050) * cm._step(.123 - a, .034)
-    front *= cm._step(y - 1., .120)
-    block = .110 * np.sqrt(np.maximum(0., 1. - (a / .140) ** 2))
-    pattern = xyz.copy()
-    pattern[:, 2] = (1. - front) * z + front * block
-    return cm._Surface(pattern, np.full(xyz.shape, 140, np.uint8))
-
-
-def _upper(s, look, skin):
-    # Unite the facing with the outer pattern *before* binding: overlaid
-    # circles would leave a second seam through the front of the garment.
-    radius = np.hypot(np.abs(s.x) - .074, .78 * (s.y - 1.220))
-    facing = np.minimum(.040 - radius, s.z - .025)
-    style = look.inner if look.neckline == 'sheer_bodysuit' else look.neckline
-    if style in ('underboob','micro_bra','deep_sling'):
-        facing = np.maximum(facing, .009 - np.abs(s.y - 1.357))
-    if look.neckline == 'sheer_bodysuit':
-        facing = np.maximum(facing, .005 - np.abs(s.y - 1.007))
-    return cm._bodice(s, look, skin, facing)
 
 
 def _lower(code, s, look, legs, top):
@@ -65,7 +36,7 @@ def _lower(code, s, look, legs, top):
     lining = cm._textile(s, look.lining, look.lining_fabric)
 
     cuff = hosiery.LOOK[code].top
-    if look.garters and cuff is not None:
+    if look.garters and cuff is not None and cuff>.65:
         # Full tights have no cuff: a tape would end in mid-air.
         end = cuff - .004
         strap = .004 - np.abs(x - (.068 - .006 * s.back))
@@ -85,9 +56,11 @@ def _lower(code, s, look, legs, top):
 
 
 def _sample(code, xyz, normal):
-    y = xyz[:, 1]
+    top, bottom, waist = pattern_cut.edges(code,xyz)
+    y = xyz[:,1]
     result = np.empty(xyz.shape, np.uint8)
-    legs = y < .966
+    # Give the two independently cut edges separate mip gutters.
+    legs = y < (bottom+waist)*.5
     if legs.any():
         samples = xyz[legs]
         if hosiery.LOOK[code].strap:
@@ -99,12 +72,19 @@ def _sample(code, xyz, normal):
     look = cm._LOOKS[code]
     upper = ~legs
     if upper.any():
-        result[upper] = cm._bytes(_upper(_pattern(xyz[upper]), look, cm.LIGHTSKIN_RGB[code]))
-    join = legs & (y > .700)
+        result[upper] = bodice_art.shade(code,xyz[upper],top[upper],bottom[upper])
+    join = legs & (y>.690)
     if join.any():
-        s = _pattern(xyz[join])
-        top = cm._bodice(s, look, cm.LIGHTSKIN_RGB[code])
-        result[join] = cm._bytes(_lower(code, s, look, result[join].astype(np.float32), top))
+        q = xyz[join]
+        s = cm._Surface(q,np.full(q.shape,140,np.uint8))
+        base = np.broadcast_to(np.asarray(cm.LIGHTSKIN_RGB[code],'f'),q.shape)
+        lower = _lower(code,s,look,result[join].astype('f'),base)
+        # Continue the waistband to the actual seam instead of letting a
+        # strip of painted skin sit next to native skin at the waist.
+        band = waist[join]-q[:,1]
+        tape = cm._textile(s,look.lining,look.lining_fabric)
+        tape = cm._mix(tape,cm._rgb(look.trim),cm._step(.002-abs(band-.006)))
+        result[join] = cm._bytes(cm._mix(lower,tape,cm._step(.014-band)))
     return result
 
 

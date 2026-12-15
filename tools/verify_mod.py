@@ -69,10 +69,10 @@ def check_contracts(track: str = 'all') -> None:
         assert len(evening.WAISTS) == 0, f'evening.WAISTS must be empty, got {evening.WAISTS}'
         assert wardrobe.CODES == EXPECTED_ADULT | EXPECTED_YOUTH
         assert EXPECTED_YOUTH <= wardrobe.NATIVE
-        assert wardrobe.FORMAL <= wardrobe.CONTINUOUS
-        assert wardrobe.CONTINUOUS - wardrobe.FORMAL == surface_colors.CODES - wardrobe.NATIVE
+        assert wardrobe.CONTINUOUS == surface_colors.CODES
         panels = {mid[3:] for mid in skirt_panels.BY_MODEL}
-        assert panels == {c for c, look in couture_materials._LOOKS.items() if getattr(look, 'hem', 0)}
+        assert panels == ({c for c, look in couture_materials._LOOKS.items() if getattr(look, 'hem', 0)}
+                          | {'041', '024', '024y', '037', '037y'})
         assert panels <= wardrobe.CONTINUOUS
         print(f'[OK] {len(wardrobe.CONTINUOUS)} continuous models, {len(panels)} skirt panels, {len(wardrobe.NATIVE)} native outfits')
 

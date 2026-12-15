@@ -85,7 +85,7 @@ DEFAULTS = {'CD_' + body: aid for aid, (body, _, _, _) in LOOKS.items()}
 PERSONAL = {'CD_'+code for code in wardrobe.CODES}
 NATIVE = {'CD_'+code for code in wardrobe.NATIVE}
 # Personal dress fallback only: never treat these as a source of skin colour.
-BODY_SHOES = {'CD_022': '910', 'CD_022e': '910', 'CD_024y': '936',
+BODY_SHOES = {'CD_022': '910', 'CD_022e': '910', 'CD_024y': '936', 'CD_048': '934',
               'CD_037y': '912', 'CD_044y': '914', 'CD_036y': '950',
               'CD_092y': '964', 'CD_099y': '956', 'CD_054y': '976',
               'CD_093y': '948', 'CD_025y': '950', 'CD_034y': '970'}
@@ -902,10 +902,10 @@ def make_shoe_atlas(code: str) -> Image.Image:
     tone = 0.87 + 0.13 * np.clip(y / 0.042, 0, 1) + 0.06 * np.clip(z / 0.14, -1, 1)
     rgb = tone[:, :, None] * np.asarray(upper, np.float32)
     if code == '920':
-        # A pointed two-tone cap follows the slope of the vamp.
-        seam = z + 0.50 * y - 0.152
-        rgb[seam > 0] = lining
-        rgb[np.abs(seam) < 0.0016] = trim
+        # Dark on dark chevron: a pink oval at the toe reads as an opening.
+        seam = z - .122 - .42*y
+        rgb[seam > 0] *= .68
+        rgb[np.abs(seam) < .0016] = trim
     atlas.paste(Image.fromarray(rgb.astype(np.uint8)), (0, 0))
     return atlas
 
@@ -1628,7 +1628,7 @@ def patch_asset_table(ref_invs: dict[str, np.ndarray]):
         if not cd_raw or not cd_raw.startswith(('CD_', 'BD_')):
             return
         base_m = cd_raw.split('(')[0].strip()
-        if base_m in NATIVE:
+        if base_m == 'CD_351v':
             return
         if base_m in ('CD_Invisible', 'CD_023w', 'CD_023p', 'CD_022w', 'CD_113w') or '#' in base_m:
             return
@@ -1646,7 +1646,7 @@ def patch_asset_table(ref_invs: dict[str, np.ndarray]):
         sh_id = BODY_SHOES.get(base_m, sh_id)
         outfit = read_str_at(ptr_val(rec+8)) or ''
         if base_m in PERSONAL:
-            tights = None
+            tights = hosiery.preset(base_m[3:]) if base_m in NATIVE else None
             # Every edition has a complete foot, including boot-only sources.
             if not wearer and base_m[:-1] in DEFAULTS and base_m not in BODY_SHOES:
                 sh_id = LOOKS[DEFAULTS[base_m[:-1]]][1]
@@ -1679,12 +1679,12 @@ def patch_asset_table(ref_invs: dict[str, np.ndarray]):
             skin_rgb = skin_for(rec, own)
         cur_tat = read_str_at(ptr_val(rec + 0xc8))
         applied = None
-        if base_m not in PERSONAL and base_m in legwear.CONTINUE:
+        if base_m in legwear.CONTINUE and (base_m in NATIVE or base_m not in PERSONAL):
             tights = ('Crew', 1.0, legwear.CONTINUE[base_m])
-        if (tights and own and skin_rgb and not cur_tat and '変装' not in outfit
-                and 'シルエット' not in outfit and base_m.startswith('CD_')
-                and (base_m not in legwear.SOCK_MODELS or base_m in legwear.CONTINUE)
-                and base_m not in ('CD_351v', 'CD_381b') and legwear.uses_make(BASE_ROMFS, base_m)):
+        if (tights and skin_rgb and not cur_tat and (base_m in NATIVE or
+                (own and '変装' not in outfit and 'シルエット' not in outfit and base_m.startswith('CD_')
+                 and (base_m not in legwear.SOCK_MODELS or base_m in legwear.CONTINUE)
+                 and base_m != 'CD_381b' and legwear.uses_make(BASE_ROMFS, base_m)))):
             kind, opacity, tint = tights
             rgba = compute_linear_preblend_rgba(skin_rgb, opacity, tint)
             set_str_ptr(rec + 0xc8, hosiery.NAMES[kind])
@@ -1726,7 +1726,7 @@ def patch_asset_table(ref_invs: dict[str, np.ndarray]):
                 raise ValueError(f'Missing footwear on stripped model {base_m} at {o:#x}')
             extra_covered += 1
 
-    expected = {aid: look[1] for aid, look in LOOKS.items() if 'CD_'+look[0] not in NATIVE}
+    expected = {aid: look[1] for aid, look in LOOKS.items()}
     if primary != expected or len(set(primary.values())) != len(expected):
         raise ValueError(f'Personal outfit coverage mismatch: {expected.items() - primary.items()}')
     print(f'  Verified {len(primary)} distinct personal shoes on default outfit conditions')
@@ -1953,7 +1953,7 @@ def render_closeup_verification_sheets(preview):
             prims.append((Pa, Na, UVa, Ia, ac_tex, (18.0, 0.10)))
         return prims
 
-    cases = [(body, shoe) for body, shoe, _, _ in LOOKS.values() if body not in wardrobe.NATIVE] + [('024y','936')]
+    cases = [(body, shoe) for body, shoe, _, _ in LOOKS.values()] + [('024y','936')]
     labels = {shoe: name for _, shoe, _, name in LOOKS.values()}
     labels['936'] = '爱娜特莉亚 · 后期'
     assert labels.keys() == PALETTES.keys()
@@ -1978,11 +1978,6 @@ def render_closeup_verification_sheets(preview):
             sheet.paste(Image.fromarray(frame), (x + j * w, y))
         draw.text((x + 12, y + h + 7), f'{code}   {PALETTES[code][0]}    /    CD_{body}', fill=(235, 232, 224))
     sheet.save('/tmp/fefw_glamour_shoes_closeup.png')
-    for code in labels.keys()-shoes.keys():
-        bf = zstd.decompress((OUT_ROMFS/f'Character/AC/{code}/AC_{code}.bfres.zst').read_bytes())
-        sh = next(s for s in parse_bfres_all_lods(bf)[2] if 'Shadow' not in s['name'])
-        img = bntx_decode_img(bf,f'AC_{code}_BC',bf.index(b'BNTX'),mip=1)
-        shoes[code] = (labels[code], (*read_lod_geom(bf,sh)[:4],np.asarray(img,'f')/255.,(18.,.10)))
     render_product_sheet(shoes)
 
 

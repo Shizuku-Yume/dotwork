@@ -97,7 +97,12 @@ def classify(mid, shape_name, points, names):
         return None
     if mid == 'CD_037' and hi[1] < .39:
         return 'drop'
-    if hi[1] < .72 and depth < .22 and (height < .105 or (height < .40 and min(width,depth) < .030)):
+    # Detached thin shells are footwear remnants only while their dominant
+    # bones are shin-or-lower. Thigh-driven pieces this size are costume trim
+    # (BD_228 tassel ends, CD_375 jester edge liners), not ankle wraps.
+    if (hi[1] < .72 and depth < .22
+            and not any('Leg1' in b or 'Knee' in b or 'Hip' in b for b in names)
+            and (height < .105 or (height < .40 and min(width,depth) < .030))):
         return 'drop'
     if mid in SOCK_MODELS and height >= .105:
         return 'keep'

@@ -9,9 +9,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'Z_FemaleGlamour'))
 import couture_materials as cm
 import hosiery
 import surface_colors as surface
+import pattern_cut
 
 
-EXCLUDED = set('025 039 048 033 036 044 024 024y 037 037y 041'.split())
+EXCLUDED = set('025 039 048 033 036 044'.split())
 CODES = sorted(cm.ADULT_CODES - EXCLUDED)
 
 
@@ -48,7 +49,6 @@ def distance(a, b):
 
 class SurfaceTests(unittest.TestCase):
     def test_exact_editions_only(self):
-        self.assertEqual(len(CODES), 51)
         self.assertEqual(surface.CODES, set(CODES))
         p = np.empty((0, 3))
         for code in EXCLUDED | {'025x', '039Y', '033yy', 'CD_031', '031 ', '999', ''}:
@@ -105,73 +105,59 @@ class SurfaceTests(unittest.TestCase):
                   for a, b in zip(np.array_split(p, 11), np.array_split(n, 11))]
         np.testing.assert_array_equal(np.vstack(pieces), expected)
 
-    def test_upper_anchors_and_neutral_albedo(self):
-        x = np.linspace(-.100, .100, 73)
-        y = np.linspace(1.07, 1.355, 66)[:, None]
-        near, far = arc(x, y, .075), arc(x, y, .155)
-        n = arc(np.zeros(len(near)), 0., 1.)
-        for code in ('010', '021', '027', '036y', '049', '050', '097'):
-            line = surface.shade(code, near, n)
-            np.testing.assert_array_equal(line, surface.shade(code, far, n))
-        # An opaque patch core keeps V2 pigment, not old armour lighting.
-        p = arc([.075, -.075], 1.204, .13)
-        neutral = np.full(p.shape, 140, np.uint8)
-        q = p.copy()
-        q[:, 2] = .11 * np.sqrt(1. - (q[:, 0] / .14) ** 2)
+    def test_no_cloth_over_neck_or_upper_arm(self):
         for code in CODES:
-            with self.subTest(code=code):
-                np.testing.assert_array_equal(surface.shade(code, p, n[:2]),
-                                              cm.shade_adult(code, q, neutral))
+            x = np.linspace(-.128,.128,181)
+            q = arc(x,1.38,.05)
+            hi,lo,_ = pattern_cut.edges(code,q)
+            self.assertTrue((hi<1.33).all(),code)
+            self.assertTrue((hi>lo).all(),code)
+            self.assertTrue((lo>1.03).all(),code)
 
-    def test_front_lining_does_not_bleed_or_close_the_back(self):
-        x = np.linspace(.058, .089, 24)
-        p = arc(np.r_[x, -x], np.linspace(1.194, 1.247, 28)[:, None], .139)
-        s = surface._pattern(p)
-        back = arc(np.r_[x, -x], 1.245, -.093)
+    def test_cuts_separate_top_and_waist_in_both_views(self):
+        # Deliberately coarse: both waist edges fall inside a single quad.
+        p = arc([-.045,.045],np.array([.86,1.15,1.36])[:,None],.095)
+        f = np.array([[0,1,2],[1,3,2],[2,3,4],[3,5,4]])
+        n = np.tile([0.,0.,1.],(6,1))
+        ib = np.tile(np.arange(4),(6,1))
+        weights = np.tile([1.,0.,0.,0.],(6,1))
         for code in CODES:
-            with self.subTest(code=code):
-                look = cm._LOOKS[code]
-                dark = surface._upper(s, look, (15, 30, 45))
-                light = surface._upper(s, look, (239, 210, 190))
-                np.testing.assert_array_equal(dark, light)
-                out = surface.shade(code, back, back)
-                self.assertLessEqual(distance(out, cm.LIGHTSKIN_RGB[code]).max(), 7)
+            for z in (.095,-.095):
+                p[:,2] = z
+                mesh,skin,cloth = pattern_cut.cut(code,(p,n,p[:,:2],f,ib,weights,n,np.ones(6)))
+                bounds = mesh[0][cloth,1]
+                self.assertTrue((bounds.max(1)<.96).any(),code)
+                self.assertTrue((bounds.min(1)>1.03).any(),code)
+                self.assertFalse(((bounds.min(1)<1.) & (bounds.max(1)>1.)).any(),code)
+                self.assertGreater(mesh[0][skin,1].max(),1.33,code)
 
-    def test_curved_upper_coverage_is_not_reduced(self):
-        # Measure the effective visible fraction of a contrasting substrate,
-        # weighted by surface area. Count translucent veils as partial cover.
-        p, _ = torso(np.linspace(1., 1.381, 190)[:, None], np.linspace(-1.58, 1.58, 141))
-        dy, dt = np.gradient(p.reshape(190, 141, 3), axis=(0, 1))
-        area = np.linalg.norm(np.cross(dy, dt), axis=-1).ravel()
-        old = cm._Surface(p, np.full(p.shape, 140, np.uint8))
-        new = surface._pattern(p)
+    def test_neckline_shares_weights_at_uv_split(self):
+        p = arc([0.,.06,-.06,0.,.06,-.06],[1.12,1.36,1.36]*2,.08)
+        n = np.tile([0.,0.,1.],(6,1))
+        f = np.array([[0,1,2],[3,5,4]])
+        ib = np.tile([0,1,2,3],(6,1))
+        weights = np.array([[1,0,0,0],[0,.7,.3,0],[0,.2,.8,0]]*2,'f')
+        level = (p,n,p[:,:2],f,ib,weights,n,np.ones(6))
+        mesh,skin,cloth = pattern_cut.cut('021',level)
+        common = np.intersect1d(skin,cloth)
+        self.assertEqual(len(common),4)
+        for vertex in common:
+            twin = common[(mesh[0][common]==mesh[0][vertex]).all(1)]
+            self.assertEqual(len(twin),2)
+            np.testing.assert_array_equal(mesh[5][twin[0]],mesh[5][twin[1]])
+            self.assertGreater(np.count_nonzero(mesh[5][vertex]),1)
 
-        def visible(fn, samples, look):
-            contrast = fn(samples, look, (255, 255, 255)) - fn(samples, look, (0, 0, 0))
-            return np.sum(contrast.mean(axis=1) * area)
-
-        for code in CODES:
-            with self.subTest(code=code):
-                look = cm._LOOKS[code]
-                self.assertLessEqual(visible(surface._upper, new, look),
-                                     visible(cm._bodice, old, look))
-
-    def test_thin_upper_straps_continue_over_changing_depth(self):
-        y = np.linspace(1.230, 1.34, 451)
-        for code, tip, height in [('010', .102, 1.365), ('023', .031, 1.348)]:
-            u = .065 + (tip - .065) * (y - 1.230) / (height - 1.230)
-            x = .14 * np.sin(u / .125)
-            z = .082 + .055 * np.exp(-((y - 1.24) / .035) ** 2)
-            p = arc(x, y, z)
-            self.assertGreater(distance(surface.shade(code, p, p), cm.LIGHTSKIN_RGB[code]).min(), 25)
+    def test_short_socks_stop_at_the_cuff(self):
+        for code in ('034y','050y','052y'):
+            p = arc(.068,.765,.09)
+            np.testing.assert_array_equal(surface.shade(code,p,p),hosiery.shade(code,p,p))
 
     def test_cuff_to_waist_continuity(self):
         for code in CODES:
             cuff = hosiery.LOOK[code].top
-            if cuff is None:
+            if cuff is None or cuff<.65 or not cm._LOOKS[code].garters:
                 continue
             y = np.linspace(cuff - .001, .917, 467)[:, None]
-            # Front/back, both legs. The old shell's lower limit was .770.
             p = arc([.068, -.068, .062, -.062], y,
                     (.085 + .012 * np.sin(23 * y)) * np.array([1, 1, -1, -1]))
             n = arc(np.zeros(len(p)), 0., np.sign(p[:, 2]))
@@ -215,15 +201,11 @@ class SurfaceTests(unittest.TestCase):
         p = arc(.068, np.linspace(.74, .81, 25), .09)
         np.testing.assert_array_equal(surface.shade('044y', p, p), hosiery.shade('044y', p, p))
 
-    def test_waist_follows_the_band_not_a_horizontal_cut(self):
-        # .930 is above the centre but below the outer curve. For the
-        # same y, check neutral back, intact belt and stocking foreground.
-        p = arc([0., .15, .15], [.930, .951, .930], [-.095, .0, .0])
-        n = arc([0., 1., 1.], 0., [-1., 0., 0.])
-        out = surface.shade('044y', p, n)
-        np.testing.assert_array_equal(out[0], cm.LIGHTSKIN_RGB['044y'])
-        np.testing.assert_array_equal(out[2], hosiery.shade('044y', p, n)[2])
-        self.assertGreater(np.linalg.norm(out[1].astype(float) - out[2]), 30)
+    def test_waist_meets_cloth_without_a_skin_strip(self):
+        p = arc([0., .15, -.15], 1., [-.095,.0,.0])
+        p[:,1] = pattern_cut.edges('044y',p)[2]-.002
+        actual = surface.shade('044y',p,p)
+        self.assertGreater(distance(actual,cm.LIGHTSKIN_RGB['044y']).min(),80)
 
     def test_join_and_meridian_are_covered(self):
         p = arc(np.linspace(-.012, .012, 13), np.linspace(.783, .861, 33)[:, None], .012)

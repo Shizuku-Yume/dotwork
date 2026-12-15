@@ -42,12 +42,15 @@ class Look(NamedTuple):
 
 
 _GROUPS = (
-    ('022 022e 022x 022y 034 034y 044 044y 050 050y 097 097y', Look('sheer_black_15d', None)),
+    ('022 022e 022x 022y 034 044 044y 050 097 097y', Look('sheer_black_15d', None)),
+    ('034y', Look('sheer_charcoal_15d', .485)),
+    ('050y', Look('sheer_black_15d', .57)),
     ('098', Look('sheer_black_20d', None)),
     ('031 031y', Look('backseam_black_20d', None)),
     ('021 021x 114 114y', Look('sheer_charcoal_15d', None)),
     ('054 054y', Look('sheer_plum_15d', None)),
-    ('037 037y 052 052y', Look('sheer_white_20d', None)),
+    ('037 037y 052', Look('sheer_white_20d', None)),
+    ('052y', Look('milk_white_30d', .38)),
     ('025y', Look('sheer_white_20d', .72)),
     ('010 024 024y', Look('sheer_white_25d', .73)),
     ('027 027y 099 099y', Look('sheer_white_25d', .72)),
@@ -58,7 +61,8 @@ _GROUPS = (
     ('023 023q 023y', Look('sheer_black_20d', .73, (96, 27, 46))),
     ('049 049y', Look('sheer_black_20d', .73, (122, 27, 46))),
     ('107 107q 145', Look('sheer_black_20d', .73)),
-    ('036 036y 041 048y 090 090y 093 093y 163', Look('sheer_black_20d', .72)),
+    ('036 036y 048y 090 090y 093 093y 163', Look('sheer_black_20d', .72)),
+    ('041', Look('sheer_charcoal_15d', .695, (75, 25, 48))),
     ('092 092y 100', Look('sheer_black_20d', .72, (38, 29, 44), True)),
 )
 LOOK = {code: look for group, look in _GROUPS for code in group.split()}
@@ -67,7 +71,10 @@ if LOOK.keys() != ADULT_CODES or sum(len(group.split()) for group, _ in _GROUPS)
 
 DAY_SOCKS = {
     '025': ('Crew', 1., (243, 239, 235)),
+    '033': ('Knee', 1., (246, 229, 221)),
+    '036': ('Tights', 1., (63, 39, 65)),
     '039': ('Tights', 1., (245, 242, 243)),
+    '044': ('Tights', 1., (35, 45, 46)),
     '048': ('Knee', 1., (34, 34, 41)),
 }
 STYLES = ('Crew', 'Knee', 'Tights', 'Plain', 'Seam', 'Long', 'Long73', 'LongStrap')
@@ -75,7 +82,7 @@ NAMES = {key: 'CMN_Character_Tatto_Z' + key for key in STYLES}
 
 
 def preset(code):
-    if code in YOUTH_CODES:
+    if code in DAY_SOCKS:
         return DAY_SOCKS[code]
     look = LOOK[code]
     fibre = FIBRES[look.finish]
@@ -151,6 +158,35 @@ def shade(code, xyz, normals=None):
     if look.finish == 'backseam_black_20d':
         seam = (nz < 0) * _smooth((.032-abs(nx))/.014)
         rgb *= 1-.46*seam[:, None]
+    if code in ('022','022x','027y','033y','037y','049','049y','093y','097','107q','114y','145'):
+        angle = np.arctan2(nx,nz)
+        fade = _smooth((y-.105)/.05)*_smooth((.652-y)/.04)
+        if code in ('022','022x','033y','097','114y'):
+            # Bias knit: the two courses meet at the back of the calf.
+            phase = 9*angle
+            braid = np.minimum(abs(np.sin(phase+71*y)),abs(np.sin(phase-71*y)))
+            stitch = _smooth((.28-braid)/.19)
+        else:
+            row = y/.034
+            horizontal = np.sin(6*angle+.5*np.pi*np.rint(row))
+            dots = np.hypot(horizontal,(row-np.rint(row))*4)
+            stitch = _smooth((.38-dots)/.17)
+        rgb *= 1.-.31*(stitch*fade)[:,None]
+    if code in ('021','021x','031','031y','041','054','054y','034y','050y','052y'):
+        # A tapered embroidered spray on the outer calf. Local coordinates
+        # keep the stem on each leg, unlike a horizontal texture repeat.
+        along = y - (.27 if code in ('041','034y','052y') else .36)
+        angle = np.arctan2(nx,nz)
+        stem = angle-1.08-.21*np.sin(23*along)
+        thread = np.exp(-np.square(stem/.042))*_smooth((.122-abs(along))/.035)
+        for j in range(-2,3):
+            sign = (-1)**j
+            h = along-j*.039
+            leaf = np.hypot((stem-.15*sign-7*sign*h)/.12,h/.02)
+            thread = np.maximum(thread,_smooth((1-leaf)/.38))
+        accent = (np.array((241,218,182),'f') if code.startswith(('031','054'))
+                  else np.array((148,66,100),'f') if code=='041' else np.array((123,102,150),'f'))
+        rgb += (accent-rgb)*(.52*thread[:,None])
     if look.top is not None:
         distance = y - look.top
         cuff = np.asarray(look.cuff if look.cuff is not None else fibre.tint, dtype='f')
