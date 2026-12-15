@@ -308,31 +308,6 @@ class MaterialTests(unittest.TestCase):
         near = np.linalg.norm(trim - color(cm._LOOKS['050'].trim) * .94, axis=1) < 15
         self.assertTrue(1. <= near.sum() * .1 <= 3.)
 
-    def test_atlas_routes_and_shared_carriers(self):
-        # Use the real material router. A shared AC is painted once by its
-        # owner, so all editions must agree on the separate donor atlas.
-        import stockings
-        import wardrobe
-        xyz = surface(np.linspace(-np.pi, np.pi, 93), np.linspace(.77, 1.36, 79)[:, None])
-        rgb = neutral(xyz)
-        regions = np.arange(len(xyz)) % 2
-        lining = (regions == 1) & (xyz[:, 1] <= .978)
-        for code in ALL:
-            with self.subTest(code=code):
-                if code in YOUTH:
-                    expected = daywear.shade(code, xyz, rgb)
-                else:
-                    expected = cm.shade_adult(code, xyz, rgb)
-                    expected[lining] = cm.shade_brief(code, xyz[lining], rgb[lining])
-                np.testing.assert_array_equal(wardrobe._shade(code, xyz, rgb, regions), expected)
-        for carrier in stockings.LINED:
-            owner = stockings.owner(carrier)
-            group = stockings.STYLES[carrier][0].split()
-            for variant in group[1:]:
-                with self.subTest(carrier=carrier, pair=(owner, variant)):
-                    np.testing.assert_array_equal(cm.shade_brief(owner, xyz, rgb),
-                                                  cm.shade_brief(variant, xyz, rgb))
-
     def test_back_axis_and_scallop_clearance(self):
         # A +/-0 texel on the back meridian must not alias a front cross.
         meridian = surface(np.pi, np.linspace(1.18, 1.31, 261))

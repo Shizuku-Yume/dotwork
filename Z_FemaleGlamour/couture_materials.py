@@ -229,7 +229,8 @@ def _bell(d, width):
 
 
 def _mix(a, b, amount):
-    return a + (b - a) * amount[:, None]
+    t = amount[:, None]
+    return a * (1. - t) + b * t
 
 
 class _Surface:
@@ -407,8 +408,10 @@ def _mesh(s, look):
     return np.minimum(outer - u, np.minimum(y - low, top - y))
 
 
-def _bodice(s, look, skin):
+def _bodice(s, look, skin, facing=None):
     d = _upper(s, look)
+    if facing is not None:
+        d = np.maximum(d, facing)
     base = _skin(s, skin, d)
     if look.sheer < 1.:
         base = _mix(base, _veil(s, look, base), _step(_mesh(s, look)))

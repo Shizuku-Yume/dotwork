@@ -26,7 +26,7 @@ from PIL import Image, ImageDraw
 import hosiery
 import legwear
 import couture_shoes
-import stockings
+import skirt_panels
 import evening
 import wardrobe
 
@@ -82,43 +82,16 @@ LOOKS = {
     'AID_ハルヴィン': ('054', '976', None, '哈尔温'),
 }
 DEFAULTS = {'CD_' + body: aid for aid, (body, _, _, _) in LOOKS.items()}
-# AID defaults are not interchangeable with a different chapter's CD model.
-NATIVE_SOCKS = {'CD_'+code: hosiery.preset(code) for code in wardrobe.CODES
-                if 'CD_'+code not in stockings.BY_MODEL}
+PERSONAL = {'CD_'+code for code in wardrobe.CODES}
+NATIVE = {'CD_'+code for code in wardrobe.NATIVE}
 # Personal dress fallback only: never treat these as a source of skin colour.
 BODY_SHOES = {'CD_022': '910', 'CD_022e': '910', 'CD_024y': '936',
               'CD_037y': '912', 'CD_044y': '914', 'CD_036y': '950',
               'CD_092y': '964', 'CD_099y': '956', 'CD_054y': '976',
               'CD_093y': '948', 'CD_025y': '950', 'CD_034y': '970'}
-# The leg carrier now supplies the missing shins/feet. These two chapter
-# variants can wear the owner's low shoe even without native foot geometry.
-GRAFT_SHOES = {mid: LOOKS[DEFAULTS[mid[:-1]]][1] for mid in ('CD_027y', 'CD_049y')}
 
-# Bulky capes / giant feather sleeves to hide cleanly in-place
-CAPE_SHAPES_TO_HIDE: dict[str, tuple[str, ...]] = {
-    'CD_022': ('Mant',), 'CD_022x': ('Mant',), 'CD_022e': ('Mant',), 'CD_022y': ('PartsA',),
-    'CD_023': ('PartsA',), 'CD_023y': ('PartsA',),
-    'CD_024': ('PartsA',), 'CD_024y': ('PartsA',),
-    'CD_025': ('PartsA',), 'CD_025y': ('PartsA',),
-    'CD_034y': ('PartsA',), 'CD_036y': ('PartsA',),
-    'CD_050': ('PartsA',), 'CD_090': ('PartsA',),
-    'CD_091y': ('PartsA',), 'CD_093y': ('PartsA',),
-    'CD_031y': ('PartsA',),
-}
-
-# Per-model custom strip heights for boots/ankle-wraps/floaties (including CD_024 Anatolia wraps!)
-CUSTOM_STRIP_YMAX: dict[str, float] = {
-    'CD_024': 0.21, 'CD_024y': 0.21,  # Anatolia: removes ALL grey ankle bandage rings (up to 0.194m)!
-    'CD_025': 0.37, 'CD_025y': 0.37,  # Tiara: removes entire bulky brown ankle boots!
-    'CD_033': 0.23, 'CD_033y': 0.23,  # Esmeralda: removes teal ankle floaties + flat sandals!
-    'CD_048': 0.24, 'CD_048y': 0.24,  # Mu: removes chunky red sandals!
-    'CD_039': 0.25, 'CD_039y': 0.25,  # Loretta: removes chunky open-toe half-boots!
-    'CD_044': 0.20, 'CD_044y': 0.20,  # Lilian: removes sandals, keeps shin armor!
-    'CD_052': 0.26, 'CD_052y': 0.26,  # Saran: removes old boots cleanly!
-    'CD_107': 0.25, 'CD_107q': 0.25,  # Honghua: removes old white boots!
-    'CD_145': 0.26,                   # Troy: puffy purple ankle boots!
-    'CD_375a': 0.17, 'CD_375b': 0.17, # Trickster: clown curly-toe shoes!
-}
+# Only shared class models still need island-based shoe removal.
+CUSTOM_STRIP_YMAX = {'CD_375a': .17, 'CD_375b': .17}
 
 # ============================================================================
 # Switch 2 Tegra/Ampere Block-Linear Swizzle + BNTX ASTC Codec
@@ -567,7 +540,9 @@ def read_lod_geom(buf: bytes | bytearray, sh: dict, li: int = 0):
             W_b = raw_v[:, oW : oW + 16].copy().view(np.float32).reshape(nv, 4)
         elif whi == 0x18:  # float3
             W_b[:, :3] = raw_v[:, oW : oW + 12].copy().view(np.float32).reshape(nv, 3)
-        elif whi in (0x17, 0x15):  # float2 (0x1705 in Switch 2 BFRES!)
+        elif wfmt_full == 0x1501:  # UNORM16x4, e.g. CD_351v
+            np.divide(raw_v[:, oW:oW+8].view('<u2'), 65535.0, out=W_b)
+        elif whi == 0x17:  # float2
             W_b[:, :2] = raw_v[:, oW : oW + 8].copy().view(np.float32).reshape(nv, 2)
         elif whi == 0x0b:  # unorm8x4
             W_b = raw_v[:, oW : oW + 4].astype(np.float32) / 255.0
@@ -1263,7 +1238,7 @@ def pitch_model(buf, bones, m2b, shapes):
             view[fit] = (w.astype(np.uint32)<<30) | (xyz[:,2]<<20) | (xyz[:,1]<<10) | xyz[:,0]
 
 
-def patch_female_cd_model(mid: str, hide_capes: tuple[str, ...] = (), strip_shoes: bool = True,
+def patch_female_cd_model(mid: str, strip_shoes: bool = True,
                           has_bare_feet: bool = True,
                           boot_cover: float = 0.0) -> bool:
     riding_boot = boot_cover > .40
@@ -1273,22 +1248,17 @@ def patch_female_cd_model(mid: str, hide_capes: tuple[str, ...] = (), strip_shoe
         return False
     buf = bytearray(zstd.decompress(src.read_bytes()))
     bones, m2b, shapes = parse_bfres_all_lods(buf)
+    if mid in PERSONAL:
+        wardrobe.fit(sys.modules[__name__], buf, code, bones, m2b, shapes, boot_cover)
+        out = OUT_ROMFS / src.relative_to(BASE_ROMFS)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(zstd.compress(buf))
+        return True
     y_cut = CUSTOM_STRIP_YMAX.get(mid, 0.185)
     killed_total = 0
 
     for sh in shapes:
         nm = sh['name']
-        # Audited CD models go through the island-aware wardrobe pass.
-        # A blanket PartsA hide would also strip the early 025 day dress.
-        if hide_capes and code not in wardrobe.CODES and any(tag in nm for tag in hide_capes):
-            for ld in sh['lods']:
-                sz = {0: 1, 1: 2, 2: 4}[ld['idx_fmt']]
-                buf[ld['idx_off'] : ld['idx_off'] + ld['idx_cnt'] * sz] = bytes(ld['idx_cnt'] * sz)
-                killed_total += ld['idx_cnt'] // 3
-            continue
-        if strip_shoes and mid in stockings.BY_MODEL:
-            stockings.strip(buf, sys.modules[__name__], sh, bones, m2b, mid)
-            continue
 
         # Only hide skin below the shortest shaft shared by every outfit.
         if strip_shoes and (has_bare_feet or boot_cover) and '_Body' in nm and 'Shadow' not in nm:
@@ -1404,9 +1374,7 @@ def patch_female_cd_model(mid: str, hide_capes: tuple[str, ...] = (), strip_shoe
 
     if strip_shoes:
         pitch_model(buf, bones, m2b, shapes)
-    if kind == 'CD' and code in wardrobe.CODES:
-        wardrobe.fit(sys.modules[__name__], buf, code, bones, m2b, shapes)
-    if strip_shoes or killed_total or (kind == 'CD' and code in wardrobe.CODES):
+    if strip_shoes or killed_total:
         out_dir = OUT_ROMFS / 'Character' / kind / code
         out_dir.mkdir(parents=True, exist_ok=True)
         (out_dir / f'{mid}.bfres.zst').write_bytes(zstd.compress(bytes(buf)))
@@ -1660,6 +1628,8 @@ def patch_asset_table(ref_invs: dict[str, np.ndarray]):
         if not cd_raw or not cd_raw.startswith(('CD_', 'BD_')):
             return
         base_m = cd_raw.split('(')[0].strip()
+        if base_m in NATIVE:
+            return
         if base_m in ('CD_Invisible', 'CD_023w', 'CD_023p', 'CD_022w', 'CD_113w') or '#' in base_m:
             return
         ok_skel, has_bare = get_compat(base_m)
@@ -1674,14 +1644,12 @@ def patch_asset_table(ref_invs: dict[str, np.ndarray]):
         if wearer:
             _, sh_id, tights, _ = LOOKS[wearer]
         sh_id = BODY_SHOES.get(base_m, sh_id)
-        if base_m in NATIVE_SOCKS:
-            tights = NATIVE_SOCKS[base_m]
         outfit = read_str_at(ptr_val(rec+8)) or ''
-        if base_m in GRAFT_SHOES:
-            # Preserve explicit alternate shoes. Do not rewrite *every*
-            # record to a tall boot before taking the shortest cover.
-            if not wearer:
-                sh_id = GRAFT_SHOES[base_m]
+        if base_m in PERSONAL:
+            tights = None
+            # Every edition has a complete foot, including boot-only sources.
+            if not wearer and base_m[:-1] in DEFAULTS and base_m not in BODY_SHOES:
+                sh_id = LOOKS[DEFAULTS[base_m[:-1]]][1]
         elif base_m in legwear.TALL and sh_id not in couture_shoes.TALL_BOOTS:
             sh_id = '928'
         elif not has_bare:
@@ -1690,44 +1658,34 @@ def patch_asset_table(ref_invs: dict[str, np.ndarray]):
         elif base_m.startswith('BD_') and sh_id in couture_shoes.BOOT_CODES:
             sh_id = '922'
         entries = [f'AC_{sh_id}(Jnt_C_Head)']
-        if base_m in stockings.BY_MODEL:
-            entries.append(f'AC_{stockings.BY_MODEL[base_m]}(Jnt_C_Head)')
-            tights = None
+        if base_m in skirt_panels.BY_MODEL:
+            entries.append(f'AC_{skirt_panels.BY_MODEL[base_m]}(Jnt_C_Head)')
         if not append_garments(rec, entries):
-            if base_m in stockings.BY_MODEL:
-                raise ValueError(f'Missing structural sock slot: {base_m} at {rec:#x}')
+            if base_m in PERSONAL:
+                raise ValueError(f'No garment slots: {base_m} at {rec:#x}')
             return
         touched_recs.add(rec)
         models_to_strip[base_m] = has_bare
         styles_by_model[base_m].add(sh_id)
-        if base_m in GRAFT_SHOES:
-            # A shared secondary record may be the only explicit CD row.
-            # Its boot must never truncate the default outfit's carrier.
-            styles_by_model[base_m].add(GRAFT_SHOES[base_m])
         model_default_shoe.setdefault(base_m, sh_id)
         if own and DEFAULTS.get(base_m) == own and 'デフォルト衣装' in read_conds(rec):
             primary[own] = sh_id
         set_str_ptr(rec + 0xd8, 'Heels')
         patched_shoes += 1
 
-        native = base_m in NATIVE_SOCKS
-        if native or base_m in stockings.BY_MODEL:
+        if base_m in PERSONAL:
             skin_rgb = hosiery.LIGHTSKIN_RGB[base_m[3:]]
         else:
             skin_rgb = skin_for(rec, own)
         cur_tat = read_str_at(ptr_val(rec + 0xc8))
         applied = None
-        # Personal models use their own audited LightSkin colour and clean
-        # preset. Never let an old boot continuation override a structural AC.
-        if not native and base_m not in stockings.BY_MODEL and base_m in legwear.CONTINUE:
+        if base_m not in PERSONAL and base_m in legwear.CONTINUE:
             tights = ('Crew', 1.0, legwear.CONTINUE[base_m])
         if (tights and own and skin_rgb and not cur_tat and '変装' not in outfit
                 and 'シルエット' not in outfit and base_m.startswith('CD_')
-                and (native or base_m not in legwear.SOCK_MODELS or base_m in legwear.CONTINUE)
+                and (base_m not in legwear.SOCK_MODELS or base_m in legwear.CONTINUE)
                 and base_m not in ('CD_351v', 'CD_381b') and legwear.uses_make(BASE_ROMFS, base_m)):
             kind, opacity, tint = tights
-            if native:
-                kind = hosiery.mask_style(base_m[3:])
             rgba = compute_linear_preblend_rgba(skin_rgb, opacity, tint)
             set_str_ptr(rec + 0xc8, hosiery.NAMES[kind])
             data[rec + 0xd0 : rec + 0xd4] = bytes(rgba)
@@ -1768,7 +1726,7 @@ def patch_asset_table(ref_invs: dict[str, np.ndarray]):
                 raise ValueError(f'Missing footwear on stripped model {base_m} at {o:#x}')
             extra_covered += 1
 
-    expected = {aid: look[1] for aid, look in LOOKS.items()}
+    expected = {aid: look[1] for aid, look in LOOKS.items() if 'CD_'+look[0] not in NATIVE}
     if primary != expected or len(set(primary.values())) != len(expected):
         raise ValueError(f'Personal outfit coverage mismatch: {expected.items() - primary.items()}')
     print(f'  Verified {len(primary)} distinct personal shoes on default outfit conditions')
@@ -1982,8 +1940,8 @@ def render_closeup_verification_sheets(preview):
                 prims.append((P, N, UV, I, tex_bc, (18.0, 0.10)))
 
         ids = [ac_id]
-        if cd_id in stockings.BY_MODEL:
-            ids.insert(0, 'AC_' + stockings.BY_MODEL[cd_id])
+        if cd_id in skirt_panels.BY_MODEL:
+            ids.insert(0, 'AC_' + skirt_panels.BY_MODEL[cd_id])
         for asset in ids:
             ac_p = OUT_ROMFS / 'Character/AC' / asset[3:] / f'{asset}.bfres.zst'
             ac_buf = zstd.decompress(ac_p.read_bytes())
@@ -1995,11 +1953,10 @@ def render_closeup_verification_sheets(preview):
             prims.append((Pa, Na, UVa, Ia, ac_tex, (18.0, 0.10)))
         return prims
 
-    cases = [(body, shoe) for body, shoe, _, _ in LOOKS.values()] + [('024y','936')]
+    cases = [(body, shoe) for body, shoe, _, _ in LOOKS.values() if body not in wardrobe.NATIVE] + [('024y','936')]
     labels = {shoe: name for _, shoe, _, name in LOOKS.values()}
     labels['936'] = '爱娜特莉亚 · 后期'
     assert labels.keys() == PALETTES.keys()
-    assert {code for _, code in cases} == labels.keys()
     w, h = 310, 250
     sheet = Image.new('RGB', (4 * w, ((len(cases) + 1) // 2) * (h + 28)), (15, 17, 22))
     draw = ImageDraw.Draw(sheet)
@@ -2009,8 +1966,6 @@ def render_closeup_verification_sheets(preview):
         shoes[code] = (labels[code], prims[-1])
         xyz, _, _, faces, _, _ = prims[-1]
         top = max(0.215, float(xyz[np.unique(faces), 1].max()) + 0.025)
-        if 'CD_'+body in stockings.BY_MODEL:
-            top = stockings.STYLES[stockings.BY_MODEL['CD_'+body]][1] + .08
         x, y = (i % 2) * 2 * w, (i // 2) * (h + 28)
         for j, (angle, pitch) in enumerate(((21, 12), (86, 5))):
             view = []
@@ -2023,6 +1978,11 @@ def render_closeup_verification_sheets(preview):
             sheet.paste(Image.fromarray(frame), (x + j * w, y))
         draw.text((x + 12, y + h + 7), f'{code}   {PALETTES[code][0]}    /    CD_{body}', fill=(235, 232, 224))
     sheet.save('/tmp/fefw_glamour_shoes_closeup.png')
+    for code in labels.keys()-shoes.keys():
+        bf = zstd.decompress((OUT_ROMFS/f'Character/AC/{code}/AC_{code}.bfres.zst').read_bytes())
+        sh = next(s for s in parse_bfres_all_lods(bf)[2] if 'Shadow' not in s['name'])
+        img = bntx_decode_img(bf,f'AC_{code}_BC',bf.index(b'BNTX'),mip=1)
+        shoes[code] = (labels[code], (*read_lod_geom(bf,sh)[:4],np.asarray(img,'f')/255.,(18.,.10)))
     render_product_sheet(shoes)
 
 
@@ -2046,13 +2006,13 @@ def main():
     print('\n=== Step 4: Patching AssetTable.bin ===')
     models_to_strip, boot_cover, preview = patch_asset_table(ref_invs)
 
-    print(f'\n=== Step 5: Stripping old shoes & ankle wraps + hiding bulky capes on {len(models_to_strip)} compatible female models ===')
-    all_cd_targets = set(models_to_strip.keys()) | set(CAPE_SHAPES_TO_HIDE.keys())
+    print('=== Step 5: Packing continuous costumes and shared footwear ===')
+    all_cd_targets = set(models_to_strip) | PERSONAL
+    wardrobe._atlas(g)
     def _do_cd(mid):
-        capes = CAPE_SHAPES_TO_HIDE.get(mid, ())
         do_strip = mid in models_to_strip
         has_bare = models_to_strip.get(mid, True)
-        return mid, patch_female_cd_model(mid, hide_capes=capes, strip_shoes=do_strip,
+        return mid, patch_female_cd_model(mid, strip_shoes=do_strip,
                                           has_bare_feet=has_bare,
                                           boot_cover=boot_cover.get(mid, 0.0))
 
@@ -2063,7 +2023,7 @@ def main():
             if ok:
                 patched_cd += 1
     print(f'  Patched {patched_cd}/{len(all_cd_targets)} female CD/BD BFRES models')
-    stockings.build(g, *build_ac024_foot_carrier_template(ref_cd023, full_leg=True), boot_cover)
+    skirt_panels.build(g, *build_ac024_foot_carrier_template(ref_cd023, full_leg=True))
 
     print('\n=== Step 6: Rendering offline shoe comparison ===')
     render_closeup_verification_sheets(preview)

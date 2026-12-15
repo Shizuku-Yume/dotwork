@@ -21,11 +21,6 @@ EXPECTED_ADULT = frozenset({
     '091', '091y', '092', '092y', '093', '093y', '097', '097y', '098', '099',
     '099y', '100', '107', '107q', '113', '114', '114y', '145', '163',
 })
-REQUIRED_FULL_MODELS = frozenset({
-    '010', '021', '021x', '023', '023q', '025y', '033y', '034', '039y', '041',
-    '048y', '049', '049y', '050', '050y', '052', '052y', '091', '091y', '093y',
-    '098', '107', '107q', '113', '145',
-})
 
 
 def check_compile() -> None:
@@ -65,18 +60,21 @@ def check_contracts(track: str = 'all') -> None:
         print('[OK] Track B contract & 62-model synthetic shading checks passed')
 
     if track in ('all', 'a'):
-        import stockings
+        import skirt_panels
         import wardrobe
         import evening
+        import surface_colors
 
         assert len(evening.DRESSES) == 0, f'evening.DRESSES must be empty, got {evening.DRESSES}'
         assert len(evening.WAISTS) == 0, f'evening.WAISTS must be empty, got {evening.WAISTS}'
-        full_models = {m[3:] for m, k in stockings.BY_MODEL.items() if k in stockings.FULL}
-        missing_full = REQUIRED_FULL_MODELS - full_models
-        assert not missing_full, f'Missing required stockings.FULL models: {sorted(missing_full)}'
-        assert EXPECTED_ADULT <= set(wardrobe.CODES), f'wardrobe.CODES missing adults: {sorted(EXPECTED_ADULT - set(wardrobe.CODES))}'
-        assert EXPECTED_YOUTH <= set(wardrobe.CODES), f'wardrobe.CODES missing youth: {sorted(EXPECTED_YOUTH - set(wardrobe.CODES))}'
-        print(f'[OK] Track A contract passed: {len(full_models)} FULL stocking models, {len(wardrobe.CODES)} wardrobe models')
+        assert wardrobe.CODES == EXPECTED_ADULT | EXPECTED_YOUTH
+        assert EXPECTED_YOUTH <= wardrobe.NATIVE
+        assert wardrobe.FORMAL <= wardrobe.CONTINUOUS
+        assert wardrobe.CONTINUOUS - wardrobe.FORMAL == surface_colors.CODES - wardrobe.NATIVE
+        panels = {mid[3:] for mid in skirt_panels.BY_MODEL}
+        assert panels == {c for c, look in couture_materials._LOOKS.items() if getattr(look, 'hem', 0)}
+        assert panels <= wardrobe.CONTINUOUS
+        print(f'[OK] {len(wardrobe.CONTINUOUS)} continuous models, {len(panels)} skirt panels, {len(wardrobe.NATIVE)} native outfits')
 
 
 def check_audit_json() -> None:
