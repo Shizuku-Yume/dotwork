@@ -7,40 +7,42 @@ from PIL import Image
 import couture_materials
 from light_outerwear import families
 
-# PLAN's *enumerated* rows are authoritative: 17 / 33 / 9, not 18 / 33 / 8.
-# Each pair is (audited lower boundary in metres, target front hem).
-# For a skirtless outfit the target is the edge of an attached facing;
-# ordinary, separable skirts are removed instead of folded into a belt.
+# V2: source floor and finished centre, in metres. For a welded bodice
+# measure its *own* floor, not that of a discarded train or outer apron.
 BODY = {
-    '010': (.01, .681), '023': (.35, .766), '023q': (.35, .766), '023y': (.14, .766),
-    '039y': (.57, .886), '049': (.24, .909), '049y': (.33, .909),
-    '050': (.26, .909), '050y': (.01, .909), '054': (.77, .873),
-    '054y': (.45, .873), '090': (.60, .878), '090y': (.36, .878),
-    '092': (.79, .825), '092y': (.75, .887), '114': (.62, .894), '114y': (.435, .894),
+    '010': (.674, .83), '022': (.54, .82), '022e': (.54, .82), '022x': (.54, .82),
+    '022y': (.08, .82), '023': (.35, .82), '023q': (.35, .82), '023y': (.14, .82),
+    '024': (.19, .82), '024y': (.01, .82), '025y': (.566, .83), '027': (.66, .82),
+    '027y': (.71, .82), '031': (.10, .82), '031y': (.02, .82), '033': (.698, .83),
+    '033y': (.14, .82), '036': (.922, .83), '036y': (.78, .83), '037': (.03, .82),
+    '037y': (.787, .82), '039y': (.748, .83), '041': (.62, .83), '044': (.823, .82),
+    '044y': (.23, .82), '048y': (.24, .82), '049': (.416, .83), '049y': (.456, .83),
+    '050': (.26, .83), '050y': (.01, .83), '052': (.88, .82), '052y': (.02, .82),
+    '054': (.775, .83), '054y': (.45, .83), '090': (.60, .82), '090y': (.36, .82),
+    '091': (.922, .82), '091y': (.270, .82), '092': (.79, .825), '092y': (.75, .83),
+    '097': (.686, .82), '097y': (.751, .82), '098': (.826, .83), '099': (.70, .82),
+    '099y': (.75, .82), '100': (.03, .83), '113': (.625, .82), '114': (.74, .83),
+    '114y': (.435, .83),
 }
-FITTED = {
-    '021': (.23, .81), '021x': (.23, .81), '022y': (.08, .80),
-    '025y': (.16, .81), '027': (.66, .82), '027y': (.71, .82),
-    '031': (.10, .79), '031y': (.02, .79), '033': (.70, .82),
-    '033y': (.14, .82), '034': (.16, .80), '034y': (.755, .80),
-    '036': (.34, .83), '036y': (.78, .83), '037': (.03, .81),
-    '037y': (.78, .81), '041': (.62, .81), '044': (.67, .81),
-    '044y': (.23, .81), '048y': (.24, .82), '052': (.25, .82),
-    '052y': (.02, .82), '091': (.10, .81), '091y': (.04, .81),
-    '093': (.24, .82), '093y': (.43, .82), '097': (.686, .82),
-    '097y': (.751, .82), '098': (.826, .81), '099': (.70, .82),
-    '099y': (.75, .82), '100': (.03, .81), '163': (.66, .81),
+MICRO_SLIT = {
+    '021': (.23, .81), '021x': (.23, .81), '034': (.161, .81), '034y': (.755, .81),
+    '093': (.244, .82), '093y': (.429, .82), '107': (.209, .81), '107q': (.209, .81),
+    '145': (.213, .80), '163': (.661, .80),
 }
-SLIT = {
-    '022': (.54, .76), '022e': (.54, .76), '022x': (.54, .76),
-    '024': (.19, .64), '024y': (.01, .64), '107': (.21, .78),
-    '107q': (.21, .78), '113': (.19, .68), '145': (.21, .78),
-}
-CUTS = BODY | FITTED | SLIT
-if CUTS.keys() != couture_materials.ADULT_CODES or len(CUTS) != len(BODY)+len(FITTED)+len(SLIT):
+CUTS = BODY | MICRO_SLIT
+if CUTS.keys() != couture_materials.ADULT_CODES or len(CUTS) != len(BODY)+len(MICRO_SLIT):
     raise ValueError('Invalid or overlapping adult cuts')
-RIBBONS = frozenset(('010', '023', '023q', '023y'))
-DOUBLE = frozenset(('024', '024y', '107', '107q', '113'))
+DOUBLE = frozenset(('107', '107q'))
+PIVOT = 1.07
+SIDE = .945
+
+# Measured native pelvis >= 80 vertices (v2_rejection_audit). The actual
+# full-graft flag is evaluated separately, per model, at generation time.
+PELVIS_COVER = frozenset("""
+022 022e 022x 022y 023 023q 023y 024 024y 027 027y 031 031y 033 033y 036 036y
+037 037y 039y 044 044y 048y 054y 090 090y 092 092y 097 097y 098 099 099y 100
+114 114y 163
+""".split())
 # Both garment and body sides of these native seams share one transform.
 _OPENINGS = {'090': .792, '093': .710, '097y': .820,
              '114y': .810, '054y': .795, '027y': .805, '054': .797}
@@ -54,18 +56,28 @@ def _smooth(t):
 
 def _arc(code, side):
     """A smooth angular rise, not a cut across triangle edges."""
-    if code in SLIT:
+    rise = SIDE-CUTS[code][1]
+    if code in MICRO_SLIT:
         visible = abs(side) if code in DOUBLE else side
-        return (.938-CUTS[code][1])*_smooth((visible-.78)/.214)**2
-    if code in RIBBONS:
-        return (.944-CUTS[code][1])*_smooth((abs(side)-.19)/.60)
-    if code in BODY:
-        return (.936-CUTS[code][1])*side**2
-    if code in ('093', '093y'):
-        return .015*side
-    if code in ('021', '021x', '097', '097y', '098'):
-        return .023*_smooth((side-.74)/.26)
-    return .006*side**2
+        return rise*_smooth((visible-.73)/.26)**2
+    return rise*side**2
+
+
+def hourglass(y):
+    """C1 contour in anatomical ellipse units. Flat tangents at each knot."""
+    return .85 + .08*_smooth((y-.78)/.12) - .10*_smooth((y-.90)/.14)
+
+
+def _fit(x, z, y, raised):
+    # In (angle, y, radius) coordinates the Jacobian is triangular. The
+    # radial slope above the contour is 1/(1+18*excess)^2, never zero.
+    radius = np.hypot(x/.165, z/.125)
+    excess = np.maximum(radius-hourglass(raised), 0.)
+    fitted = radius-excess+excess/(1.+18.*excess)
+    ratio = np.divide(fitted, radius, out=np.ones_like(radius), where=radius>0.)
+    scale = 1 + _smooth((PIVOT-y)/.10)*(ratio-1)
+    x *= scale
+    z *= scale
 
 
 def _drape_113(points, lift, pivot):
@@ -75,17 +87,21 @@ def _drape_113(points, lift, pivot):
     positive angular term. Its derivative is positive, and the same scale
     multiplies *all* radii at a given height, preserving layer order.
     """
-    low, hem = SLIT['113']
+    low, hem = BODY['113']
     x, y, z = points.T
     d = np.maximum(pivot-y, 0.)
-    scale = 1/(1+d*(1/(pivot-hem)-1/(pivot-low)))
+    # A tall apron can put the common fixed plane at 1.36. Keep the
+    # radial ratio at the surviving .625 m floor at 48%, independent of
+    # that plane. Compensate in Y so the centre still ends at .820 m.
+    fraction = .48
+    scale = 1/(1+d*(1/fraction-1)/(pivot-low))
     lateral = (x/.165)**2
     radius2 = lateral+(z/.125)**2
     side2 = np.divide(lateral, radius2, out=np.zeros_like(x), where=radius2>0.)
-    rise = lift*(.938-hem)/(pivot-hem)*side2
+    height = (pivot-hem-lift*(SIDE-hem)*side2)/(fraction*(pivot-low))
     x *= scale
     z *= scale
-    y += d*(1-scale*(1-rise))
+    y += d*(1-scale*height)
 
 
 def slit_limit_113(points, faces, pivot):
@@ -115,7 +131,7 @@ def slit_limit_113(points, faces, pivot):
     return np.min(.98*base[limit]/(base[limit]-goal[limit]), initial=1.)
 
 
-def skirt(points, code, *, lift=1., pivot=1.045):
+def skirt(points, code, *, lift=1., pivot=PIVOT):
     """Map rays of the flared source to nested, fitted ellipses in place.
 
     Angle is unchanged. Height is strictly monotone on each ray (even at
@@ -134,31 +150,24 @@ def skirt(points, code, *, lift=1., pivot=1.045):
     target = hem + _arc(code, side)
     t = np.maximum((pivot-y)/(pivot-low), 0.)
     raised = np.where(y < low, target+.055*(y-low), y + (target-low)*t)
-    amount = _smooth(t/.32)
-    # Maximum at the hip, gently smaller at the waist and lower edge.
-    limit = .969 + .047*np.exp(-((raised-.911)/.081)**2)
-    if code in BODY and code not in RIBBONS:
-        limit *= .968
-    excess = np.maximum(radius-limit, 0.)
-    fitted = radius-excess+excess/(1.+9.*excess)
-    ratio = np.divide(fitted, radius, out=np.ones_like(radius), where=radius>1e-9)
-    factor = 1 + amount*(ratio-1)
-    x *= factor
-    z *= factor
+    _fit(x, z, y, raised)
     y[:] = raised
 
 
 def bridge(points, code):
-    """Retain a narrow waist overlap where the native Body has no waist."""
-    base, pivot = {'010': (.674, 1.10), '049': (.94, 1.045)}[code]
+    """Fit retained waistband/lining islands without moving their seams in Y."""
+    if code not in CUTS:
+        raise KeyError(code)
     x, y, z = points.T
-    t = np.maximum(0., (pivot-y)/(pivot-base))
-    radius = np.hypot(x/.154, z/.119)
-    excess = np.maximum(radius-1, 0.)
-    scale = 1 - _smooth(t/.6)*np.divide(excess*.91, radius, out=np.zeros_like(x), where=radius>0)
-    x *= scale
-    z *= scale
-    y += (.944-base)*t
+    _fit(x, z, y, y)
+
+
+def ankle_024y(points, code):
+    """Take the native .236 m hose down to the .160 m ankle after untying
+    the streamers. Keep the knee fixed and the axial derivative >= 1.
+    """
+    y = points[:, 1]
+    y -= .087*_smooth((.46-y)/.22)
 
 
 def raise_opening(points, code):
@@ -166,8 +175,7 @@ def raise_opening(points, code):
     low = _OPENINGS[code]
     x, y, z = points.T
     side = _smooth((np.abs(x)-.014)/.141)
-    back = _smooth((-z-.008)/.075)
-    rise = .820 + side*(.087-.025*back)
+    rise = .820 + side*(SIDE-.820)
     bottom, top = min(.745, low-.049), .989
     weight = np.clip(np.minimum((y-bottom)/(low-bottom), (top-y)/(top-low)), 0., 1.)
     y += (rise-low)*weight
@@ -190,18 +198,33 @@ def classify(code, name, points, joints, full):
         if not full and limb and code in _OPENINGS and not arm:
             return 'opening'
         return None
-    if arm or lo[1] > .966:
+    width = max(abs(lo[0]), abs(hi[0]))
+    bodice = spine and hip and hi[1] > 1.12 and lo[1] < 1.04 and width < .20
+    if arm and not bodice:
         return None
     # Some native lower layers are *also* called Dress. Recognize these
     # before testing skirt joints and never cut a long torso island in half.
+    if code == '097y' and '_Acc__Mat_CDAcc' in name and not hip:
+        # The CD2 medallion chains were handled by light_outerwear.
+        # An unrelated CD1__Ab accessory is not a dress apron.
+        return None
     panel = (any(k.startswith(('Skirt', 'Apron')) for k in part)
              or bool(cloth & _PANEL) or '_Skirt' in name)
-    width = max(abs(lo[0]), abs(hi[0]))
+    if lo[1] >= 1.04:
+        if code in BODY and panel and hi[1] <= 1.12 and (full or code in PELVIS_COVER):
+            return 'remove'
+        return None
+    if code in BODY and hip and spine and lo[1] < .94 and hi[1] > 1.12 and not arm:
+        panel = True  # some continuous lower bodices have no dedicated skirt bone
+    if code in BODY and panel and hi[1] > 1.12:
+        return 'hem' if code == '113' else 'facing'
     if code == '031y':
         if 'Cl' in cloth:
-            return 'hem'
+            panel = True
         if 'St' in cloth or (limb and not panel and lo[1] < .2 and hip):
             return 'remove'
+    if code == '024y' and 'Ac' in cloth:
+        return 'remove'
     if code == '054y' and cloth & {'El', 'Er', 'Fl', 'Fr'}:
         return 'remove'
     if code == '114' and cloth & {'Ba', 'Bb', 'Bc'}:
@@ -232,41 +255,21 @@ def classify(code, name, points, joints, full):
     if code == '027' and hip and not limb and lo[1] < .8:
         panel = True
     if code == '100' and (hip or spine) and limb and lo[1] < .62 and hi[1] > 1.01:
-        # Four lining panels use Leg1/Leg2 rather than skirt pivots. Fit
-        # them with the enclosing skirt, never treat them as bare shins.
+        # Four old apron linings use Leg1/Leg2. AC_835 has its own lining.
         panel = True
-    if code == '113' and panel and hi[1] < .25:
-        # Free-standing turned strips end below the two long main panels;
-        # compressing these extra layers into the slit created folded fans.
-        return 'remove'
     if code in ('093', '093y') and 'Sl' in cloth:
         panel = True
     if panel:
-        if code == '010' and hip and .60 < lo[1] < .72 and hi[1] > 1.04 and span[0] > .45:
-            return 'bridge'
-        if code == '049' and hip and lo[1] > .93 and hi[1] > 1.025 and span[0] > .25:
-            return 'bridge'
-        if code in RIBBONS:
-            # Keep only the broad attached cloth. Free tassels, side fans
-            # and stacked piping must not survive as floating fragments.
-            if code == '010':
-                keep = ('Sk' in cloth and span[0] > .39 and hi[1] > .97
-                        and lo[1] < .35 and lo[2] < 0 < hi[2])
-            elif code == '023y':
-                keep = 'Sb' in cloth and span[0] > .48 and lo[1] < .3
-            else:
-                keep = 'Sk' in cloth and span[0] > .55 and hi[1] > .9
-            return 'hem' if keep else 'remove'
-        if code in BODY:
-            if code == '092' and lo[1] >= .80 and width < .198 and span[0] > .26:
-                # The innermost native facing is the only pelvis closure.
-                return 'facing'
-            if hi[1] > 1.125:
-                # A one-piece bodice (notably 049/049y, 114) extends all
-                # the way down. Fit its lower end; never discard the top.
-                return 'facing'
+        if code in MICRO_SLIT:
+            return 'hem'
+        if code == '092' and lo[1] >= .80 and width < .198 and span[0] > .26:
+            # AC_803 is a partial leg, not a lining. These two native
+            # panels are the only closure underneath the removable skirt.
+            return 'brief'
+        if hi[1] <= 1.12 and (full or code in PELVIS_COVER):
             return 'remove'
-        return 'hem'
+        # Preserve an under-covered native pelvis (054) or a welded shell.
+        return 'hem' if code == '113' else 'facing'
     if full and not spine:
         if (limb and lo[1] < .815) or hi[1] < .73:
             return 'remove'
@@ -292,6 +295,9 @@ def classify(code, name, points, joints, full):
             return 'brief'
     if not full and 'Shadow' in name and code in _OPENINGS and limb:
         return 'opening'
+    if hi[1] > .74 and width < .40 and (not limb or hip or spine):
+        if np.any(np.hypot(points[:, 0]/.165, points[:, 2]/.125) > 1.05):
+            return 'bridge'
     return None
 
 

@@ -1,7 +1,7 @@
 """Shared material & cutout shader contract for Z_FemaleGlamour (59 adult + 3 youth)."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -83,7 +83,6 @@ LIGHTSKIN_RGB: dict[str, tuple[int, int, int]] = {
 }
 
 
-
 @dataclass(frozen=True)
 class _Look:
     main: str
@@ -91,67 +90,129 @@ class _Look:
     lining: str
     fabric: str
     neckline: str
-    back: float
-    hem: float = 0.  # Zero denotes a one-piece or a separate fitted top.
-    waist: str = 'plain'
+    back_cut: str = 'thong'
+    garters: bool = True
+    sheer: float = 1.
+    mesh: str = ''
+    inner: str = 'micro_bra'
+    hem: float = 0.
     slit: str = ''
+    skirt: str = ''
+    skirt_fabric: str = ''
     lining_fabric: str = 'satin'
+    accent: str = ''
 
 
-# PLAN section 4, in table order. Variants share a row only where the design
-# is identical. Never trim suffixes: e.g. 022y changes both hem and palette.
-_ROWS = {
-    '050 050y': _Look('182b68', 'c8d6f5', '142254', 'patent', 'heart', .978,
-                      lining_fabric='patent'),
-    '049 049y': _Look('19141b', '8e1b2d', '171219', 'patent', 'halter', .963,
-                      lining_fabric='patent'),
-    '054 054y': _Look('5a162b', 'e2a87a', '4a1023', 'velvet', 'halter', .954,
-                      waist='side', lining_fabric='velvet'),
-    '090 090y': _Look('351b45', 'd9a66b', '2e153d', 'satin', 'halter', .964, waist='crop'),
-    '114 114y': _Look('1c1820', 'b86b82', '17131a', 'velvet-gloss', 'halter', .948,
-                      lining_fabric='velvet-gloss'),
-    '092 092y': _Look('1b2652', 'b8c6ef', '162047', 'velvet', 'heart', .992,
-                      lining_fabric='velvet'),
-    '039y': _Look('3b1d52', 'd9b8f0', '301544', 'velvet', 'slip', .985),
-    '010': _Look('f2eee9', 'd8b66c', 'f5f1ec', 'silk', 'sweet-v', .964, waist='side'),
-    '023 023q 023y': _Look('6b1628', 'e2b669', '5c1021', 'silk', 'plunge', .956, waist='crop'),
+@dataclass(frozen=True)
+class _Formal:
+    """Individually patterned, continuous cloth across shell and donor seams."""
+    main: str
+    trim: str
+    lining: str
+    fabric: str
+    motif: str
 
-    '022y': _Look('1f1924', 'dfb866', '6c1627', 'velvet', 'plunge', .980, .80),
-    '034 034y': _Look('1d1c22', 'a6233a', '6d1527', 'sleek', 'lapel', 1.046, .80),
-    '031 031y': _Look('2d2038', 'c7a2d9', '2a1638', 'knit', 'window', .976, .79,
-                      lining_fabric='velvet'),
-    '021 021x': _Look('231a2f', 'b698df', '2b1840', 'velvet', 'halter', .976, .81,
-                      slit='left'),
-    '100': _Look('201826', 'deb667', '6b1829', 'velvet', 'heart', 1.005, .81),
-    '097 097y': _Look('211722', '9e1e32', '731426', 'silk', 'asymmetric', .990, .82,
-                      'side', 'right'),
-    '098': _Look('681a24', 'dca96e', '59121e', 'satin', 'slip', .971, .81, 'crop', 'left'),
-    '093 093y': _Look('64172b', 'e09aa8', '521022', 'silk', 'slip', .981, .82, 'side'),
-    '048y': _Look('173c32', 'd8ba76', '1a181e', 'velvet', 'plunge', .972, .82, 'crop'),
-    '033 033y': _Look('4a1c26', 'dba772', '541422', 'satin', 'off-shoulder', 1.012, .82),
-    '027 027y': _Look('221d2b', 'd4c3e8', 'f4f1f8', 'satin', 'window', .977, .82),
-    '091 091y': _Look('f3ebe8', 'e8b8c0', 'f6e4e7', 'satin', 'off-shoulder', 1.012, .81),
-    '037 037y': _Look('f2eff4', 'd8cbe8', 'f6f3f8', 'silk', 'slip', .968, .81),
-    '052 052y': _Look('b7d4ec', 'eef4fa', 'c8e0f4', 'silk', 'slip', .956, .82),
-    '099 099y': _Look('eff1f6', 'b8c4dc', 'f4f5fa', 'silk', 'heart', 1.013, .82),
-    '036 036y': _Look('241723', 'e2b67c', '1c141c', 'satin', 'heart', 1.013, .83, 'crop'),
-    '041': _Look('261b34', 'b98cd9', '5e1628', 'velvet', 'heart', 1.005, .81),
-    '044 044y': _Look('184638', '1c1a20', '143d30', 'silk', 'slip', .967, .81, 'crop',
-                      lining_fabric='velvet'),
-    '163': _Look('9e1d2f', 'f2ecee', '8a1526', 'satin', 'heart', 1.010, .81),
-    '025y': _Look('4d78b8', 'e8eef8', 'f3f5fa', 'velvet', 'sweet-v', 1.001, .81),
 
-    '022 022e 022x': _Look('1d1722', 'e2ba64', '741628', 'velvet', 'plunge', .952, .76,
-                           slit='right'),
-    '113': _Look('194c3c', 'e5be68', '1c181d', 'silk', 'plunge', .956, .775, 'crop', 'both'),
-    '145': _Look('361b4a', 'cdb0e8', '2a133c', 'silk', 'off-shoulder', 1.001, .78,
-                 slit='left'),
-    '024 024y': _Look('f2eee8', 'dfb868', 'f7f3ee', 'silk', 'window', .968, .77, slit='both'),
-    '107 107q': _Look('a61d24', 'e5be66', '1d171a', 'silk', 'window', .968, .78,
-                      slit='both'),
+# V2 §4.2. Never derive the design by removing a model's suffix. Some
+# versions of the same character are worn at different ages. A model shared
+# with a younger appearance needs coverage on *both* material entry points.
+_LOOKS = {
+    '010': _Look('ab1140', 'efc574', '911335', 'satin', 'micro_bra',
+                 sheer=.34, mesh='695e71', accent='pearl'),
+    '021': _Look('32145b', 'c799eb', '491047', 'patent_wet', 'sheer_bodysuit', 'cheeky',
+                 sheer=.36, mesh='281235', hem=.81, slit='left',
+                 skirt='271037', skirt_fabric='velvet'),
+    '022': _Look('17131f', 'daa34a', '90142c', 'patent_wet', 'harness_corset'),
+    '023': _Look('ad1028', 'efba4b', 'a80f29', 'silk', 'micro_bra', accent='chain'),
+    '024': _Look('191624', 'efc067', '17131e', 'patent_wet', 'harness_corset',
+                 sheer=.34, mesh='4f4438', accent='crop', lining_fabric='patent_wet'),
+    '024y': _Look('1e1723', 'e4ac49', '17131e', 'patent_wet', 'harness_corset',
+                  sheer=.34, mesh='463546', accent='crop', lining_fabric='patent_wet'),
+    '025y': _Look('193cba', '82b9ff', '122893', 'patent_wet', 'micro_bra', 'cheeky',
+                  sheer=.32, mesh='16285c', lining_fabric='patent_wet'),
+    '027': _Look('191222', 'cd203d', '261321', 'patent_wet', 'keyhole_open',
+                 lining_fabric='patent_wet'),
+    '031': _Look('65178c', 'ecc68d', '471062', 'satin', 'sheer_bodysuit', 'cheeky',
+                 sheer=.36, mesh='321446', inner='underboob'),
+    '033': _Formal('711129', 'daa563', '2c0e20', 'patent_wet', 'chevron'),
+    '033y': _Look('801128', 'd68b60', '6a0d22', 'patent_wet', 'harness_corset',
+                  accent='crop', lining_fabric='patent_wet'),
+    '034': _Look('840e2c', 'db465c', 'a11130', 'satin', 'micro_bra',
+                 sheer=.38, mesh='16111d', hem=.81, slit='right',
+                 skirt='171422', skirt_fabric='patent_wet'),
+    '036': _Formal('421538', 'edac97', '201227', 'satin', 'bow'),
+    '036y': _Look('471039', 'f1a68b', '3b113a', 'satin', 'underboob', accent='tie'),
+    '037': _Look('461049', 'b57ee2', '3b0f3e', 'satin', 'sheer_bodysuit',
+                 sheer=.35, mesh='2a1438', inner='micro_bra'),
+    '037y': _Look('371242', 'd398ed', '2f0f36', 'satin', 'sheer_bodysuit',
+                  sheer=.35, mesh='291841', inner='micro_bra'),
+    '039y': _Look('481595', 'cf76f2', '380e66', 'patent_wet', 'deep_sling',
+                  lining_fabric='patent_wet'),
+    '041': _Look('221534', 'd62652', '8c1230', 'velvet', 'keyhole_open', 'cheeky'),
+    '044': _Formal('075139', '61c895', '161522', 'silk', 'leaf'),
+    '044y': _Look('075944', '171423', '15131c', 'silk', 'micro_bra',
+                  garters=False, lining_fabric='patent_wet'),
+    '048y': _Look('074333', 'e8b94c', '102927', 'velvet', 'underboob', 'cheeky'),
+    '049': _Look('14131b', 'd11131', '160f19', 'patent_wet', 'deep_sling',
+                 lining_fabric='patent_wet'),
+    '050': _Look('122b93', 'afcbfc', '132174', 'patent_wet', 'harness_corset',
+                 lining_fabric='patent_wet'),
+    '052': _Look('102866', '8dbfe9', '102875', 'patent_wet', 'micro_bra', 'cheeky',
+                 sheer=.36, mesh='51698b', lining_fabric='patent_wet'),
+    '054': _Look('830f30', 'ed9a80', '97152f', 'velvet', 'deep_sling'),
+    '090': _Look('521176', 'e2ad4a', '360d57', 'satin', 'micro_bra'),
+    '091': _Look('b10f43', 'ee8490', '9d1238', 'satin', 'micro_bra',
+                 sheer=.36, mesh='4c2034', accent='blush'),
+    '092': _Look('101e48', 'b7c7e0', '111b39', 'patent_wet', 'underboob',
+                 lining_fabric='patent_wet'),
+    '093': _Look('9e114a', 'fc92af', 'a61034', 'silk', 'deep_sling', 'cheeky',
+                 hem=.81, slit='left', skirt='851341', skirt_fabric='silk', accent='bias'),
+    '097': _Look('291523', 'd81a35', 'a01130', 'silk', 'harness_corset', accent='asymmetric'),
+    '098': _Look('ae1622', 'f4c458', 'a81226', 'silk', 'micro_bra', accent='chain'),
+    '099': _Look('161927', 'c0cce5', '111321', 'patent_wet', 'deep_sling',
+                 lining_fabric='patent_wet'),
+    '100': _Look('17121b', 'e6b84e', '931128', 'velvet', 'keyhole_open',
+                 sheer=.35, mesh='14121a', accent='waist'),
+    '107': _Look('be1322', 'f3bd4f', '19111c', 'patent_wet', 'keyhole_open',
+                 sheer=.36, mesh='170e1b', hem=.80, slit='both',
+                 skirt='9d0e20', skirt_fabric='patent_wet', accent='mandarin'),
+    '113': _Look('04634a', 'f7c347', '065b41', 'silk', 'deep_sling', 'cheeky',
+                 sheer=.36, mesh='0c342b'),
+    '114': _Look('19121e', 'd17a92', '20111e', 'patent_wet', 'harness_corset',
+                 lining_fabric='patent_wet'),
+    '145': _Look('451043', 'c397ee', '45113e', 'satin', 'sheer_bodysuit',
+                 sheer=.36, mesh='24143a', inner='deep_sling', hem=.80, slit='left',
+                 skirt='2b143f', skirt_fabric='satin'),
+    '163': _Look('bb102d', 'e35872', '18111d', 'patent_wet', 'underboob',
+                 sheer=.36, mesh='190e1d', hem=.80, slit='right',
+                 skirt='96132d', skirt_fabric='patent_wet', accent='lace'),
 }
-_LOOKS = {code: look for codes, look in _ROWS.items() for code in codes.split()}
+# A separate colourway for each edition, without duplicating all the cut data.
+_LOOKS.update({
+    '021x': replace(_LOOKS['021'], main='271440', skirt='3d1552'),
+    '022e': replace(_LOOKS['022'], main='20131e', trim='f0bb56'),
+    '022x': replace(_LOOKS['022'], main='14121c', trim='c3954a'),
+    '022y': replace(_LOOKS['022'], main='211a22', trim='ffcd75'),
+    '023q': replace(_LOOKS['023'], main='981128'),
+    '023y': replace(_LOOKS['023'], main='b91730', trim='d5993c'),
+    '027y': replace(_LOOKS['027'], main='241526', trim='f12f47'),
+    '031y': replace(_LOOKS['031'], main='511476', trim='d8abef'),
+    '034y': replace(_LOOKS['034'], main='6e0e25', trim='f25972', skirt='211520'),
+    '049y': replace(_LOOKS['049'], main='21131d', trim='f43242'),
+    '050y': replace(_LOOKS['050'], main='193ab0', trim='d1e3ff'),
+    '052y': replace(_LOOKS['052'], main='0c245a', trim='b3d6ff'),
+    '054y': replace(_LOOKS['054'], main='681026', trim='f2b19e'),
+    '090y': replace(_LOOKS['090'], main='40105d', trim='f7c964'),
+    '091y': replace(_LOOKS['091'], main='990f35', trim='f3a3a5'),
+    '092y': replace(_LOOKS['092'], main='121838'),
+    '093y': replace(_LOOKS['093'], main='ab1353', trim='ee99c9', skirt='741543'),
+    '097y': replace(_LOOKS['097'], main='471128'),
+    '099y': replace(_LOOKS['099'], main='12141c'),
+    '107q': replace(_LOOKS['107'], main='9c101d', skirt='800d17'),
+    '114y': replace(_LOOKS['114'], main='201820', trim='e09da2'),
+})
 assert _LOOKS.keys() == ADULT_CODES
+
 
 def _rgb(hex_color):
     return np.frombuffer(bytes.fromhex(hex_color), np.uint8).astype(np.float32)
@@ -180,6 +241,7 @@ class _Surface:
         self.arc = .125 * np.arctan2(np.abs(self.x) * (11 / 14), self.z)
         self.side = np.minimum(self.arc, np.pi * .125 - self.arc)
         self.back = _step(-self.z, .055)
+        self.rim = _step(self.side - .148, .080)
         r, g, b = rgb.astype(np.float32).T
         self.fold = (.30 * r + .60 * g + .10 * b - 140.) / 140.
         # Move the specular ridge gently along the waist/hip contour.
@@ -188,153 +250,261 @@ class _Surface:
 
 
 def _textile(s, dye, fabric):
-    """Bounded dye + reflected light; pale colours retain highlight headroom."""
-    rim = _step(s.side - .148, .080)
-    ridge = s.ridge
-    if fabric in ('patent', 'velvet-gloss'):
-        dark = .875 - .19 * rim
-        shine = .43 * _bell(ridge - .063, .009) + .22 * _bell(ridge - .100, .0055)
-        if fabric == 'velvet-gloss':
-            shine = .72 * shine + .09 * rim
+    """Keep the broad, baked fold values; don't normalise each UV tile."""
+    rim, ridge = s.rim, s.ridge
+    if fabric == 'patent_wet':
+        dark = .82 - .24 * rim
+        shine = .56 * _bell(ridge - .063, .007) + .30 * _bell(ridge - .100, .0045)
     elif fabric == 'velvet':
-        dark = .928 - .14 * rim
-        shine = .094 * rim + .021 * _bell(ridge - .084, .042)
-    elif fabric == 'knit':
-        dark = .96 - .14 * rim
-        shine = .026 * _bell(ridge - .078, .049)
+        dark = .91 - .17 * rim
+        shine = .094 * rim + .028 * _bell(ridge - .084, .042)
     else:
-        strength, width = {
-            'silk': (.142, .029), 'satin': (.188, .021), 'sleek': (.128, .014)
-        }[fabric]
-        dark = .955 - .17 * rim
+        strength, width = {'silk': (.164, .030), 'satin': (.235, .019)}[fabric]
+        dark = .95 - .17 * rim
         shine = strength * _bell(ridge - .085, width) + .022 * rim
 
-    # A change of dye must not obliterate folds baked into the source.
     base = _rgb(dye) * (dark * (1. + .38 * np.minimum(s.fold, 0.)))[:, None]
-    bright = np.maximum(s.fold, 0.)[:, None]
-    base += np.minimum(255. - base, .34 * base) * bright
+    base += np.minimum(255. - base, .34 * base) * np.maximum(s.fold, 0.)[:, None]
     return base + (255. - base) * (shine * (1. + .22 * s.fold))[:, None]
 
 
 def _skin(s, skin, distance):
-    # Keep the central tone close to the actual model. A shallow curved
-    # clavicle, sternum and spine and a 4 mm penumbra replace hard patches.
+    """Underpainting stays within six RGB steps, even at the seam."""
     x, y = np.abs(s.x), s.y
     clavicle = _bell(y - 1.291 - .22 * x, .009) * _bell(x - .064, .052)
     sternum = _bell(x, .014) * _bell(y - 1.206, .073)
     spine = _bell(x, .012) * _bell(y - 1.161, .148)
-    shadow = ((1. - s.back) * (.027 * clavicle + .02 * sternum)
-              + s.back * .029 * spine + .064 * _bell(distance, .004))
-    return np.asarray(skin, np.float32) * (1. - shadow)[:, None]
+    contour = (1. - s.back) * (3.8 * clavicle + 2.7 * sternum) + s.back * 4.3 * spine
+    shadow = np.maximum(contour, 5.5 * _bell(distance, .004))
+    return np.asarray(skin, np.float32) - shadow[:, None]
 
 
-def _piped(s, color, trim, distance):
-    """2.2 mm binding, inset on the fabric side of the cut."""
-    band = _step(.0011 - np.abs(distance + .0014), .0012)
-    thread = _rgb(trim) * (.95 + .05 * s.fold)[:, None]
-    return _mix(color, thread, band)
+def _veil(s, look, skin):
+    # The atlas is RGB, not RGBA. Bake a tinted optical layer *before*
+    # compositing the opaque panels to keep their highlights independent.
+    alpha = look.sheer + (1. - look.sheer) * .42 * s.rim
+    cloth = _textile(s, look.mesh, 'silk')
+    return _mix(skin, cloth, alpha)
 
 
-def _cut(s, cloth, trim, skin, distance):
-    bound = _piped(s, cloth, trim, distance)
-    return _mix(bound, _skin(s, skin, distance), _step(distance))
+def _bind(s, under, cloth, trim, d):
+    """All distances are positive inside; piping sits 0–2 mm inside."""
+    thread = _rgb(trim) * (.94 + .055 * s.fold)[:, None]
+    border = _step(.002 - d, .0012)
+    return _mix(under, _mix(cloth, thread, border), _step(d, .00075))
+
+
+def _line(u, y, x0, y0, x1, y1, width):
+    """Capsule with physical width, including on diagonals."""
+    dx, dy = x1 - x0, y1 - y0
+    x, h = u - x0, y - y0
+    t = np.clip((x * dx + h * dy) / (dx * dx + dy * dy), 0., 1.)
+    return .5 * width - np.hypot(x - t * dx, h - t * dy)
+
+
+def _cups(s):
+    u, y = s.arc, s.y
+    # Scalloped lower seam with a rounded, tapered crown and centre bridge.
+    q = (u - .065) / .061
+    bottom = (y - 1.139 - .021 * q ** 2) / np.hypot(1., .69 * q)
+    top = (1.241 - .076 * q ** 2 - y) / np.hypot(1., 2.49 * q)
+    return np.maximum(np.minimum(bottom, top),
+                      np.minimum(.028 - u, .005 - np.abs(y - 1.163)))
+
+
+def _diamond(s):
+    # Half-width .063 m; slopes are normalised so gold binding doesn't
+    # thicken near either tip. The void has the same sign as the opening.
+    u, y = s.arc, s.y
+    return np.minimum((.56 * (y - 1.060) - u) / 1.146,
+                      (.682 * (1.265 - y) - u) / 1.211)
 
 
 def _upper(s, look):
-    """Signed openings: positive = skin. Curves are in bind-space metres."""
-    y, u = s.y, s.arc
-    back_arc = np.pi * .125 - u
-    # Separate U-shaped back and neckline. Reduce the side width for deep
-    # backs, leaving the front outline independent of the back's depth.
-    rise = (.218 if look.back < .980 else .177) * (back_arc / .190) ** 2
-    back = (y - look.back - rise) / np.hypot(1., 2. * rise / np.maximum(.001, back_arc))
-    style = look.neckline
-    if style == 'window':
-        # Split lobes taper to a point below the centre; keep a real closed
-        # strip of cloth between the window and the narrow standing collar.
-        lobes = .031 - np.hypot(u - .025, y - 1.243)
-        # The point meets the outer lobe on its tangent, without side spurs.
-        point = np.minimum((y - 1.143 - 1.63 * u) * .523, 1.227 - y)
-        heart = np.maximum(lobes, point)
-        shoulder = y - (1.239 + .148 * _bell(u, .101))
-        collar = 1.323 - y
-        return np.maximum(np.minimum(np.maximum(back, shoulder), collar), heart)
-
-    if style in ('heart', 'sweet-v'):
-        neckline = y - 1.220 - .044 * _bell(u - .071, .047) + .011 * _bell(u, .018)
-        if style == 'sweet-v':
-            neckline = np.maximum(neckline, (y - 1.128 - 2.16 * u) / 2.38)
-    else:
-        depth = {'plunge': 1.121, 'off-shoulder': 1.157, 'halter': 1.103,
-                 'asymmetric': 1.140, 'slip': 1.130, 'lapel': 1.126}[style]
-        if style == 'halter' and look.waist == 'crop':
-            depth = 1.122
-        slope = 1.52 if style == 'lapel' else 1.84
-        vee = (y - depth - slope * u) / np.hypot(1., slope)
-        rim = 1.258 - .076 * _step(u - .135, .154)
-        neckline = np.maximum(vee, y - rim)
-    opening = np.maximum(neckline, back)
-    if style in ('slip', 'halter', 'asymmetric', 'lapel'):
-        # Halters converge toward the neck; camisole straps rise nearly
-        # straight. The one-shoulder variant is intentionally not mirrored.
-        h = _step(y - 1.294, .151)
+    u, y = s.arc, s.y
+    style = look.inner if look.neckline == 'sheer_bodysuit' else look.neckline
+    clasp = np.minimum(u - .093, .005 - np.abs(y - 1.170))
+    if style == 'micro_bra':
+        strap = _line(u, y, .065, 1.230, .102, 1.365, .007)
+        if look.accent == 'chain':
+            strap = _line(u, y, .065, 1.230, .031, 1.348, .007)
+        d = np.maximum(np.maximum(_cups(s), strap), clasp)
+    elif style == 'underboob':
+        arch = _bell(u - .066, .045)
+        bottom = y - 1.171 - .015 * arch
+        top = 1.269 - .044 * ((u - .068) / .060) ** 2 - y
+        band = np.minimum(u - .100, .005 - np.abs(y - 1.203))
+        halter = _line(u, y, .079, 1.241, .032, 1.348, .014)
+        d = np.maximum(np.maximum(np.minimum(bottom, top), halter), band)
+    elif style in ('deep_sling', 'plunge', 'halter'):
+        depth, span = {'deep_sling': (1.040, .039), 'plunge': (1.070, .067),
+                       'halter': (1.060, .059)}[style]
+        # A joined stem below the V, then two narrow curved bands.
+        centre = span / 2 + .325 * (y - depth) - .081 * _step(y - 1.29, .165)
+        d = np.minimum(span / 2 - np.abs(u - centre), np.minimum(y - depth + .004, 1.361 - y))
+        stem = np.minimum(.012 + (span - .012) * _step(y - depth + .040, .080) - u,
+                          np.minimum(y - .909, depth + .004 - y))
+        d = np.maximum(d, stem)
         if style == 'halter':
-            strap = np.abs(u - (.087 - .046 * h)) - .017
-        elif style == 'asymmetric':
-            strap = np.abs(u - (.092 + .011 * h)) - .024
-            strap = np.maximum(strap, -s.x)
-        elif style == 'lapel':
-            strap = np.abs(u - (.092 - .032 * h)) - .038
-        else:
-            strap = np.abs(u - (.085 + .016 * h)) - .006
-        opening = np.minimum(opening, strap)
-    if look.waist == 'side':
-        side = .066 - np.hypot((s.side - .193) * .72, s.y - 1.058)
-        opening = np.maximum(opening, side)
-    elif look.waist == 'crop':
-        lower = .942 + .020 * _step(s.side - .119, .090)
-        top = 1.094 - .010 * _bell(s.side - .073, .059)
-        opening = np.maximum(opening, np.minimum(y - lower, top - y))
-    return opening
+            d = np.minimum(d, y - 1.127)
+    elif style == 'keyhole_open':
+        # A cut through the shell, not a contrasting patch painted on top.
+        outline = .092 - .055 * _bell(y - 1.049, .076) + .027 * _bell(y - 1.192, .053)
+        panel = np.minimum(outline - u, np.minimum(y - .916, 1.301 - y))
+        collar = np.minimum(y - 1.295, 1.317 - y)
+        d = np.maximum(np.minimum(panel, -_diamond(s)), collar)
+    elif style == 'harness_corset':
+        outer = .123 - .059 * _bell(y - 1.047, .083)
+        plunge = (u - .34 * (y - 1.038)) / 1.056
+        low = 1.088 + .017 * _bell(u - .065, .041) if look.accent in ('crop', 'asymmetric') else .915
+        stays = np.minimum(np.minimum(outer - u, plunge), np.minimum(y - low, 1.177 - y))
+        # Let the two 10 mm tapes traverse the centre, rather than
+        # reflecting their edges into a tapered seam at the crossing.
+        offset = .025 if look.accent == 'asymmetric' else 0.
+        cross = np.copysign(u, s.x)
+        strap = _line(cross, y, .094, 1.212, -.056 + offset, 1.333, .010)
+        strap = np.maximum(strap, _line(cross, y, -.094, 1.212, .056 + offset, 1.333, .010))
+        collar = .005 - np.abs(y - 1.333)
+        d = np.maximum.reduce([stays, _cups(s), strap, collar])
+    else:
+        raise KeyError(style)
+    if look.neckline == 'sheer_bodysuit':
+        waist = np.minimum(.005 - np.abs(u - .069), np.minimum(y - .912, 1.198 - y))
+        belt = np.minimum(.005 - np.abs(y - 1.007), .151 - u)
+        d = np.maximum(d, np.maximum(waist, belt))
+    elif look.accent == 'blush':
+        sash = _line(u, y, .118, .941, .017, 1.155, .008)
+        d = np.maximum(d, sash)
+    elif look.accent == 'tie':
+        bow = np.minimum(.035 - u, .005 + .27 * u - np.abs(y - 1.211))
+        d = np.maximum(d, bow)
+    return d
 
-def _panel(s, look, skin, *, separate):
-    """CD_031y has a pair of waist panels at y ≈ .82–.97 m."""
+
+def _mesh(s, look):
+    u, y = s.arc, s.y
+    if look.neckline == 'sheer_bodysuit':
+        # Wrap the sides, leave a deep rounded opening over the spine.
+        v = np.pi * .125 - u
+        back = .918 + .349 * _step(v - .133, .154) - y
+        top = 1.316 - .058 * _step(u - .116, .146)
+        return np.minimum(np.minimum(back, top - y), y - .913)
+    if look.accent == 'waist':
+        top = 1.084 - .060 * _step(u - .092, .120)
+        side = .144 - .019 * _bell(y - .990, .053) - u
+        return np.minimum(np.minimum(side, -_diamond(s)), np.minimum(y - .915, top - y))
+    if look.accent == 'mandarin':
+        side = .129 - .065 * _bell(y - 1.043, .067) - u
+        return np.minimum(np.minimum(side, -_diamond(s)), np.minimum(y - .917, 1.300 - y))
+    # Upper yokes leave the waist open. A low-amplitude scallop is only
+    # applied along the lace edge, never across the whole mesh as a grid.
+    lace = .002 * np.cos(210. * u) if look.accent in ('lace', 'blush') else 0.
+    low = 1.127 + .021 * _step(u - .085, .080) + lace
+    if look.neckline == 'underboob':
+        low = 1.177 + .014 * _bell(u - .068, .055)
+    top = 1.302 - .048 * _step(u - .102, .104) + lace
+    outer = .158 - .040 * _bell(y - 1.135, .043) - .042 * _bell(y - 1.30, .028)
+    return np.minimum(outer - u, np.minimum(y - low, top - y))
+
+
+def _bodice(s, look, skin):
+    d = _upper(s, look)
+    base = _skin(s, skin, d)
+    if look.sheer < 1.:
+        base = _mix(base, _veil(s, look, base), _step(_mesh(s, look)))
+    cloth = _textile(s, look.main, look.fabric)
+    if look.accent == 'tie':
+        bow = np.minimum(.035 - s.arc, .005 + .27 * s.arc - np.abs(s.y - 1.211))
+        cloth = _mix(cloth, _textile(s, look.trim, 'satin'), _step(bow))
+    if look.accent == 'chain':
+        chain = _step(s.y - 1.239) * _step(.078 - s.arc)
+        cloth = _mix(cloth, _textile(s, look.trim, 'silk'), chain)
+    return _bind(s, base, cloth, look.trim, d)
+
+
+def _brief(s, look, skin, under=None):
+    """One pattern, on either the outer shell or the grafted donor panel."""
+    x, y, v = np.abs(s.x), s.y, s.side
+    t = np.clip(v / (.125 * np.pi / 2), 0., 1.)
+    # Tuck the centre under a skirt's hem instead of leaving a tiny
+    # detached triangle below it. The side arch still reaches .951 m.
+    floor = .805 + max(0., look.hem - .800) * _bell(v, .025)
+    front = (y - floor - .146 * t ** 1.08) * .80
+    if look.back_cut == 'thong':
+        # Narrow spine, flaring into a small triangle under the waist tape.
+        width = .014 + .037 * _step(y - .905, .070)
+        seat = np.minimum(width - x, y - floor)
+    elif look.back_cut == 'cheeky':
+        seat = (y - floor - .144 * t ** .78) * .81
+    elif look.back_cut == 'high_v':
+        seat = (y - floor - .145 * t ** 1.27) * .82
+    else:
+        raise KeyError(look.back_cut)
+
+    rise = _step(t - .555, .85)
+    tape = .917 + .002 * s.back
+    tape += (.951 - tape) * rise
+    half = .0065 - .001 * s.back * (1. - rise)
+    band = half - np.abs(y - tape)
+    body = np.minimum(front + (seat - front) * s.back, tape - y)
+    if look.accent in ('blush', 'lace'):
+        # Only the curved leg edge is scalloped. Keep the 8 mm tapes
+        # straight, including the portion that meets the side band.
+        scallop = .0018 * np.cos(260. * v)
+        body += scallop * _step(y - .815, .030) * _step(tape - y - .007)
+    d = np.maximum(band, body)
+    if look.garters:
+        strap = .004 - np.abs(x - (.068 - .006 * s.back))
+        d = np.maximum(d, np.minimum(strap, np.minimum(y - .770, .920 - y)))
     lining = _textile(s, look.lining, look.lining_fabric)
-    hip = np.clip(s.side / (.125 * np.pi / 2), 0., 1.)
-    high = look.fabric in ('velvet-gloss', 'patent')
-    # Keep the lining inside the hem at the centre; only the slit can reveal it.
-    centre = np.maximum(.819 - .026 * s.back, look.hem + .009)
-    bottom = centre * (1. - hip) + (.938 if high else .927) * hip
-    top = .898 + .068 * hip + .033 * s.back * (1. - hip)
-    distance = (bottom - s.y) * .85
-    if separate:
-        distance = np.maximum(distance, (s.y - top) * .95)
-    return _cut(s, lining, look.trim, skin, distance)
+    base = _skin(s, skin, d)
+    if under is not None:
+        base = _mix(base, under, _step(y - .905, .008))
+    return _bind(s, base, lining, look.trim, d)
 
 
-def _skirt(s, look, cloth, skin, code):
+def _skirt(s, look, under):
+    """A separate slitted overlay; the openings reveal the actual lining."""
     hem = look.hem
-    if code in ('093', '093y'):
-        hem = hem + .148 * s.x  # bias cut
-    if code in ('044', '044y'):
-        cloth = _textile(s, look.trim, 'patent')
-    elif code == '098':
-        cloth = _textile(s, look.main, 'sleek')
-    distance = hem - s.y
-    if look.waist == 'crop':
-        distance = np.maximum(distance, s.y - (.942 + .020 * _step(s.side - .119, .090)))
-    if look.slit:
-        # Side seam opening narrows continuously to the top of the slit.
-        seam = .125 * np.pi / 2 - s.side
-        gap = (.956 - s.y) * .268 - seam
-        if look.slit == 'left':
-            gap = np.minimum(gap, -s.x)
-        elif look.slit == 'right':
-            gap = np.minimum(gap, s.x)
-        distance = np.maximum(distance, gap)
-    edge = _piped(s, cloth, look.trim, distance)
-    under = _panel(s, look, skin, separate=True)
-    return _mix(edge, under, _step(distance))
+    if look.accent == 'bias':
+        hem = hem + .070 * s.x
+    top = .933 + .025 * _step(s.side - .135, .100)
+    d = np.minimum(top - s.y, s.y - hem)
+    gap = (.949 - s.y) * .33 - (np.pi * .125 / 2 - s.side)
+    if look.slit == 'left':
+        gap = np.minimum(gap, -s.x)
+    elif look.slit == 'right':
+        gap = np.minimum(gap, s.x)
+    d = np.minimum(d, -gap)
+    cloth = _textile(s, look.skirt, look.skirt_fabric)
+    return _bind(s, under, cloth, look.trim, d)
+
+
+def _formal(s, look):
+    """Closed, two-tone ceremonial looks; no skin or transparent layer."""
+    u, y = s.side, s.y
+    if look.motif == 'sunburst':
+        line = y - 1.115 - .69 * u
+    elif look.motif == 'mantle':
+        line = y - 1.258 + .092 * _step(u - .087, .145)
+    elif look.motif == 'chevron':
+        line = .030 - np.abs(y - 1.125 - .58 * u)
+    elif look.motif == 'bow':
+        line = np.minimum(.130 - u, .023 + .32 * u - np.abs(y - 1.217))
+    elif look.motif == 'petal':
+        line = y - 1.181 - .041 * _bell(u - .080, .061)
+    elif look.motif == 'arc':
+        line = .040 - np.abs(y - 1.188 - .083 * _bell(u, .10))
+    elif look.motif == 'gothic':
+        line = y - 1.143 - .078 * np.abs(np.sin(u * 16.))
+    elif look.motif == 'leaf':
+        line = .045 - np.abs(y - 1.155 - .072 * np.tanh(s.x / .074))
+    else:
+        raise KeyError(look.motif)
+    foundation = _textile(s, look.main, look.fabric)
+    inset = _textile(s, look.lining, 'silk')
+    d = np.maximum(line, .020 - np.abs(y - 1.016))
+    return _bind(s, foundation, inset, look.trim, d)
 
 
 def _bytes(colors):
@@ -350,29 +520,13 @@ def shade_adult(
     """Recolour Mat_Dress in bind space; never sample another tile's histogram."""
     look = _LOOKS[code]
     s = _Surface(xyz, rgb)
-    cloth = _textile(s, look.main, look.fabric)
+    if isinstance(look, _Formal):
+        return _bytes(_formal(s, look))
     skin = skin_rgb if skin_rgb is not None else LIGHTSKIN_RGB[code]
-    opening = _upper(s, look)
-    if code in ('027', '027y'):
-        cloth = _mix(cloth, _textile(s, 'f2eff5', 'silk'), _step(s.y - 1.321))
-    elif code in ('091', '091y'):
-        cloth = _mix(cloth, _textile(s, '8f2234', 'satin'), _step(opening + .032))
-    elif code in ('036', '036y'):
-        tie = np.maximum(np.abs(s.x) - .038,
-                         np.abs(s.y - 1.198) - .006 - .27 * np.abs(s.x))
-        cloth = _mix(cloth, _textile(s, '681b31', 'satin'), _step(-tie) * (1. - s.back))
-    top = _cut(s, cloth, look.trim, skin, opening)
+    base = _brief(s, look, skin, _bodice(s, look, skin))
     if look.hem:
-        lower = _skirt(s, look, cloth, skin, code)
-        # Meet the low back below its lowest point but stay above side slits.
-        pivot = .985 if look.waist == 'crop' else .910 + .070 * _step(s.side - .118, .075)
-        join = _step(s.y - pivot, .012)
-    else:
-        separate = look.waist == 'crop'
-        lower = _panel(s, look, skin, separate=separate)
-        pivot = .993 if separate else .925 + .040 * _step(s.side - .10, .15)
-        join = _step(s.y - pivot, .024)
-    return _bytes(_mix(lower, top, join))
+        base = _skirt(s, look, base)
+    return _bytes(base)
 
 
 def shade_brief(
@@ -382,4 +536,7 @@ def shade_brief(
 ) -> np.ndarray:
     """Shade the independent donor panels, leaving invalid model IDs as KeyError."""
     look = _LOOKS[code]
-    return _bytes(_panel(_Surface(xyz, rgb), look, LIGHTSKIN_RGB[code], separate=True))
+    s = _Surface(xyz, rgb)
+    if isinstance(look, _Formal):
+        return _bytes(_formal(s, look))
+    return _bytes(_brief(s, look, LIGHTSKIN_RGB[code]))

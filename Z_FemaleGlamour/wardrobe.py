@@ -59,15 +59,19 @@ def full_length(g, mapping, covers):
     palette = stockings.carrier_palette(bones, pal, mapping)
     body = next(s for s in shapes if '_Body__' in s['name'])
     dress = next(s for s in shapes if '_Dress__' in s['name'])
-    waist, source_uv = _waist(g, donor, dress, palette)
-    chart = np.full((1024, 1024, 5), np.nan, 'f')
-    _project(np.column_stack((waist[0], source_uv)), waist[2], waist[3], (1024, 1024), chart)
-    # Feed the donor's actual lining albedo into Track B, not the skin tint.
+    panels, source_uv = _waist(g, donor, dress, palette)
     image = g.bntx_decode_img(donor, 'CD_031y_BC', donor.index(b'BNTX'))
-    mask = np.isfinite(chart[..., 1])
-    samples = np.mod(chart[..., 3:][mask], 1.)
-    u, v = (samples*np.array(image.size)).astype('i').T
-    lining = (mask, chart[..., :3][mask], np.asarray(image)[v, u, :3])
+
+    @cache
+    def waist_layer(high):
+        waist = stockings.extended_waist(panels) if high else panels
+        chart = np.full((1024, 1024, 5), np.nan, 'f')
+        _project(np.column_stack((waist[0], source_uv)), waist[2], waist[3], (1024, 1024), chart)
+        # Shade using the final geometry but the actual donor albedo and UVs.
+        mask = np.isfinite(chart[..., 1])
+        samples = np.mod(chart[..., 3:][mask], 1.)
+        u, v = (samples*np.array(image.size)).astype('i').T
+        return waist, (mask, chart[..., :3][mask], np.asarray(image)[v, u, :3])
 
     @cache
     def geometry(top, bottom, profile):
@@ -100,6 +104,7 @@ def full_length(g, mapping, covers):
             for leg in legs:
                 leg[2][:, 1] = .21 + .78*leg[2][:, 1]
             projected = stockings.leg_atlas(legs[0])
+        waist, lining = waist_layer(ac in stockings.HIGH_JOIN)
         lods = [_join(leg, waist) for leg in legs]
         return lods, stockings.fabric(ac, projected, lining)
     return build
@@ -271,6 +276,7 @@ def _tailor(g, buf, code, bones, palette, shapes):
                 coverage[layer].add(p, faces)
                 coverage[level, True].add(p, faces)
             sleeves = []
+            ankles = []
             groups = {key: [] for key in ('remove', 'hem', 'facing', 'bridge', 'opening', 'brief', 'hose')}
             for island in g.find_islands(faces, len(p)):
                 v = np.unique(faces[island])
@@ -278,22 +284,28 @@ def _tailor(g, buf, code, bones, palette, shapes):
                 q = p[v]
                 group = _island(code, full, name, q, joints)
                 parts, cloth = light_outerwear.families(joints)
+                lo, hi = q.min(0), q.max(0)
+                puff = group == 'remove' and light_outerwear.puff(code, lo, hi, parts, cloth)
+                decor = group == 'remove' and light_outerwear.ornament(code, name, lo, hi, parts, cloth)
                 cape = (bool(cloth & {'Mt', 'Mh', 'Ma', 'Ml', 'Mr', 'Cp'})
                         or any(k.startswith(('Cape', 'Mant')) for k in parts)
                         or ('Mant' in name and ((q[:, 0].min() < -.05 and q[:, 0].max() > .05)
                                                 or bool(parts & {'Neck', 'Spine2'})
-                                                or bool(cloth & {'Rl', 'Rr'}))))
-                arm = not cape and (on_arm[v].any() or '_Sleeve' in name or '_Trans__Mat_Trans' in name
-                       or (code == '024y' and not cloth.isdisjoint({'Fl','Fr'})))
-                inner = arm and not body and light_outerwear.inner_sleeve(name, q, joints)
+                                                or bool(cloth & {'Rl', 'Rr'})))
+                        or (code == '027y' and 'PartsA' in name))
+                arm = not decor and (puff or (not cape and (on_arm[v].any() or '_Sleeve' in name
+                       or '_Trans__Mat_Trans' in name or (code == '024y' and cloth & {'Fl','Fr'}))))
+                inner = arm and not puff and not body and light_outerwear.inner_sleeve(name, q, joints)
                 if group == 'remove' and arm:
-                    span = q[:, 0].min(), q[:, 0].max()
+                    span = lo[0], hi[0]
                     if inner:
                         fitted_sleeves.append((layer, span, p, faces[island], groups['remove'], island))
                     else:
-                        sleeves.append((island, *span))
+                        sleeves.append((island, span, v if puff else None))
                 elif group is not None:
                     groups[group].extend(island)
+                    if code == '024y' and group == 'hose' and {'Hip', 'Knee'} <= parts:
+                        ankles.extend(island)
                 elif inner:
                     coverage[layer].add(p, faces[island])
                 elif full and ('Body' in name or 'Shadow' in name or 'Gradation' in name):
@@ -305,16 +317,22 @@ def _tailor(g, buf, code, bones, palette, shapes):
                              (abs(local[:, :, 0]).max(1) < .207) &
                              ~on_arm[faces[island]].any(1))
                     groups['remove'].extend(np.asarray(island)[below])
-            deletions.append((layer, ld, groups['remove'], sleeves))
+            deletions.append((layer, vb, ld, p, groups['remove'], sleeves))
             hem = groups['hem']+groups['facing']
             if hem and code == '113':
                 drapes.append((vb, ld, p, faces[hem], remap))
             elif hem:
                 v = np.unique(faces[hem])
                 _move(g, buf, source, vb, ld, p, v, code, _hem, remap)
-            if groups['bridge']:
-                v = np.unique(faces[groups['bridge']])
+            waist = groups['bridge']
+            if code not in short_cuts._OPENINGS:
+                waist = waist+groups['brief']
+            if waist:
+                v = np.unique(faces[waist])
                 _move(g, buf, source, vb, ld, p, v, code, short_cuts.bridge, remap)
+            if ankles:
+                v = np.unique(faces[ankles])
+                _move(g, buf, source, vb, ld, p, v, code, short_cuts.ankle_024y)
             opening = groups['opening']+groups['brief']
             if opening and code in short_cuts._OPENINGS:
                 v = np.unique(faces[opening])
@@ -326,7 +344,7 @@ def _tailor(g, buf, code, bones, palette, shapes):
         # coefficient so twins on UV seams and adjacent panels stay joined.
         # Put the fixed plane above every drape triangle. No pleat crosses
         # the boundary between the projective section and the fixed torso.
-        pivot = max(1.045, max(float(p[f, 1].max()) for _, _, p, f, _ in drapes))
+        pivot = max(short_cuts.PIVOT, max(float(p[f, 1].max()) for _, _, p, f, _ in drapes))
         lift = min(short_cuts.slit_limit_113(p, f, pivot) for _, _, p, f, _ in drapes)
         transform = partial(short_cuts.skirt, lift=lift, pivot=pivot)
         for vb, ld, p, f, remap in drapes:
@@ -342,10 +360,15 @@ def _tailor(g, buf, code, bones, palette, shapes):
             retained.append((layer, p, faces))
     for layer, p, faces in retained:
         coverage[layer].add(p, faces)
-    for layer, ld, remove, sleeves in deletions:
-        for island, left, right in sleeves:
-            if coverage[layer].covers(left, right):
+    for layer, vb, ld, p, remove, sleeves in deletions:
+        for island, span, puff_vertices in sleeves:
+            shoulder = code == '050' and puff_vertices is not None and min(abs(x) for x in span) < .16
+            if coverage[layer].covers(*span, shoulder=shoulder):
                 remove.extend(island)
+            elif puff_vertices is not None:
+                # No continuous inner surface: tailor the outer itself.
+                # Never use a second proposed removal as a coverage witness.
+                _move(g, buf, source, vb, ld, p, puff_vertices, code, light_outerwear.slim_arm)
         if remove:
             dtype = (np.uint8, np.uint16, np.uint32)[ld['idx_fmt']]
             tris = np.frombuffer(buf, dtype, ld['idx_cnt'], ld['idx_off']).reshape(-1, 3)

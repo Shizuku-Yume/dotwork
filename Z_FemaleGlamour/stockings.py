@@ -32,6 +32,9 @@ FULL = frozenset(ac for ac, (_, top) in _CARRIERS.items() if top == .955)
 # These three partial accessories have no separate native lining on at least
 # one of their CD variants. Reuse the same waist charts, not another slot.
 LINED = FULL | {'802', '814', '816'}
+# With the last flounce removed, these bodices start at 1.014–1.046 m.
+# A .973 m lining and a .955 m leg alone would leave a midriff gap.
+HIGH_JOIN = frozenset({'810', '811', '821', '826'})  # 010, 048y, 052y, 052
 STYLES = {ac: (body, top, hosiery.LOOK[body.split()[0]].finish)
           for ac, (body, top) in _CARRIERS.items()}
 
@@ -116,7 +119,7 @@ def strip(buf, g, sh, bones, palette, mid):
                 pts = p[vertices]
                 joints = {bones[palette[k]] for k in np.unique(ids[vertices])}
                 kind = _island(mid[3:], False, sh['name'], pts, joints)
-                if kind in ('hem', 'facing', 'brief'):
+                if kind in ('hem', 'facing', 'brief', 'bridge'):
                     # A few skirts use Leg1/Leg2 pivots instead of cloth bones.
                     cut[island] = False
                     on_leg[island] = False
@@ -260,6 +263,24 @@ def leg_atlas(leg, size=1024):
     if not np.isfinite(xyz[:, :, 1]).any():
         raise ValueError('No projected stocking texels')
     return xyz, normal
+
+
+def extended_waist(waist):
+    """Lengthen just the existing upper lining, keeping its lower seam,
+    split UVs, skin weights and topology. det(J) = scale² (1 + .10 t').
+    """
+    p, n, uv, faces, ib, w = waist
+    q, normals = p.copy(), n.copy()
+    u = np.clip((p[:,1]-.881)/.074, 0., 1.)
+    t, dt = u*u*(3-2*u), 6*u*(1-u)/.074
+    scale = 1-.12*t
+    q[:,::2] *= scale[:,None]
+    q[:,1] += .10*t
+    normals[:,::2] /= scale[:,None]
+    normals[:,1] += .12*dt*(normals[:,::2]*p[:,::2]).sum(1)
+    normals[:,1] /= 1+.10*dt
+    normals /= np.linalg.norm(normals, axis=1, keepdims=True)
+    return q, normals, uv, faces, ib, w
 
 
 def fabric(ac, atlas, waist=None):

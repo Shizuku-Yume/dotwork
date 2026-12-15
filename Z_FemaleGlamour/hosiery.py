@@ -25,8 +25,8 @@ FIBRES = {
     'sheer_black_15d': Fibre((24, 21, 29), .44, .060),
     'sheer_black_20d': Fibre((24, 20, 28), .56, .040),
     'backseam_black_20d': Fibre((24, 20, 28), .56, .040),
-    'sheer_white_20d': Fibre((246, 243, 245), .36, .026),
-    'sheer_white_25d': Fibre((248, 243, 239), .46, .026),
+    'sheer_white_20d': Fibre((246, 243, 245), .25, .15),
+    'sheer_white_25d': Fibre((248, 243, 239), .30, .13),
     'milk_white_30d': Fibre((251, 247, 242), .59, .023),
     'sheer_caramel_15d': Fibre((118, 73, 51), .44, .048),
     'sheer_plum_15d': Fibre((68, 40, 78), .45, .050),
@@ -109,6 +109,23 @@ def cylindrical(xyz):
     return dx/length, dz/length
 
 
+def lace_top(rgb, distance, nx, nz, cuff, grazing):
+    """A 45 mm knitted stay-up. Integer repeats close at the back seam."""
+    d = -distance
+    phase = 16*np.arctan2(nx, nz)
+    scallop = .039+.005*np.cos(phase)
+    band = _smooth(d/.001)*_smooth((scallop-d)/.002)
+    piping = _smooth((.006-d)/.0015)
+    edge = np.exp(-((d-scallop+.0025)/.0016)**2)
+    stitch = np.exp(-((abs(d-.021)-.009*np.abs(np.cos(phase*.5)))/.0014)**2)
+    thread = .17+.54*piping+.48*edge+.30*stitch
+    yarn = cuff*(.58-.08*grazing[:, None])
+    woven = rgb+(yarn-rgb)*thread[:, None]
+    gleam = np.exp(-((nx-.265)/.13)**2)*np.maximum(nz, 0)
+    woven += (255-woven)*(.12*gleam*(.3+.7*stitch))[:, None]
+    return rgb+(woven-rgb)*band[:, None]
+
+
 def shade(code, xyz, normals=None):
     """Evaluate opaque baked albedo on actual leg samples, never on an empty UV."""
     look = LOOK[code]
@@ -137,9 +154,7 @@ def shade(code, xyz, normals=None):
     if look.top is not None:
         distance = y - look.top
         cuff = np.asarray(look.cuff if look.cuff is not None else fibre.tint, dtype='f')
-        # A single 7 mm facing, feathered at its two edges; no detached bands.
-        facing = _smooth((distance+.008)/.0015)*_smooth(-distance/.001)
-        rgb += (cuff*(.91-.1*grazing[:, None])-rgb)*facing[:, None]
+        rgb = lace_top(rgb, distance, nx, nz, cuff, grazing)
         pinch = .073*np.exp(-((distance-.0025)/.0037)**2)
         rgb = np.where((distance >= 0)[:, None], skin*(1-pinch[:, None]), rgb)
         rgb[distance >= .014] = skin
@@ -271,16 +286,19 @@ def masks(g, original):
                      [84,88,94,101,108,113,116,118,122,130,137,141,139])
     seam = (abs(np.minimum(u, 594-u) - rear) <= 1.3) & (v >= 383) & (v < 727)
     full = (legs & (v >= 279)) | waist
-    tape = legs & (v >= 309) & (v <= 431) & (abs(u - (190 + .075*(v-309))) < 1.1)
+    # The binary shader can express the scalloped silhouette, not the RGB
+    # stitches. Mirror in the two leg charts, leaving daily masks untouched.
+    scallop = np.rint(1.5*(1-np.cos((np.minimum(u, 594-u)-148)*np.pi/12)))
+    tape = legs & (v >= 309) & (v <= 434) & (abs(u - (190 + .075*(v-309))) < 1.1)
     patterns = {
         'Crew': legs & (v >= 600),
         'Knee': legs & (v >= 503),
         'Tights': full,
         'Plain': full,
         'Seam': full & ~seam,
-        'Long': legs & (v >= 430),
-        'Long73': legs & (v >= 425),
-        'LongStrap': (legs & (v >= 430)) | tape,
+        'Long': legs & (v >= 430+scallop),
+        'Long73': legs & (v >= 425+scallop),
+        'LongStrap': (legs & (v >= 430+scallop)) | tape,
     }
     for kind, area in patterns.items():
         yield NAMES[kind], Image.fromarray(area.astype('u1')*255).convert('RGBA')

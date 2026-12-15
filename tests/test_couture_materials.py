@@ -1,5 +1,6 @@
 """Run directly; add --sheets DIR to render two 31-design inspection sheets."""
 import argparse
+from dataclasses import replace
 import json
 from pathlib import Path
 import re
@@ -13,7 +14,8 @@ sys.path.insert(0, str(ROOT / 'Z_FemaleGlamour'))
 import couture_materials as cm
 import daywear
 
-CLOSED: set[str] = set()
+FORMAL = set('033 036 044'.split())
+OPEN = cm.ADULT_CODES - FORMAL
 YOUTH = ('025', '039', '048')
 ALL = sorted(cm.ADULT_CODES | cm.YOUTH_CODES)
 
@@ -28,20 +30,6 @@ def neutral(xyz, shade=140):
     return np.full(xyz.shape, shade, np.uint8)
 
 
-def planned_dyes():
-    table = {}
-    for line in (ROOT / 'docs/PLAN.md').read_text(encoding='utf-8').splitlines():
-        fields = line.split('|')
-        if len(fields) != 8:
-            continue
-        dyes = re.findall(r'#([0-9a-fA-F]{6})', fields[5])
-        for code in re.findall(r'`(\d{3}[a-z]?)`', fields[1]):
-            if code in table:
-                raise ValueError(f'duplicate design {code}')
-            table[code] = dyes
-    return table
-
-
 def color(dye):
     return np.array(list(bytes.fromhex(dye)))
 
@@ -50,6 +38,7 @@ class MaterialTests(unittest.TestCase):
     def test_roster_skin_and_unknown_ids(self):
         audit = json.loads((ROOT / 'data/model_geometry_audit.json').read_text(encoding='utf-8'))
         self.assertEqual(set(ALL), set(audit))
+        self.assertEqual({k for k, v in audit.items() if v['is_minor_p1']}, cm.YOUTH_CODES)
         self.assertEqual(set(ALL), set(cm.LIGHTSKIN_RGB))
         summary = (ROOT / 'data/model_summary.txt').read_text(encoding='utf-8')
         for line in summary.splitlines()[1:]:
@@ -64,21 +53,6 @@ class MaterialTests(unittest.TestCase):
             for code in [*wrong, '025x', '033yy', '999', '']:
                 with self.subTest(fn=fn.__name__, code=code), self.assertRaises(KeyError):
                     fn(code, xyz, neutral(xyz))
-
-    def test_materials_and_plan_colors(self):
-        plan = planned_dyes()
-        self.assertEqual(set(plan), cm.ADULT_CODES)
-        # In the unlit fabric, away from edge binding and specular peaks.
-        points = surface([.288, .288], [1.140, .873])
-        for code, dyes in plan.items():
-            with self.subTest(code=code):
-                look = cm._LOOKS[code]
-                self.assertEqual((look.main, look.trim, look.lining), (dyes[0], dyes[-2], dyes[-1]))
-                main = cm.shade_adult(code, points, neutral(points))[0]
-                lining = cm.shade_brief(code, points, neutral(points))[1]
-                np.testing.assert_allclose(main, color(dyes[0]), atol=15)
-                np.testing.assert_allclose(lining, color(dyes[-1]), atol=16)
-        self.assertEqual(len({d[0] for d in plan.values()}), 34)
 
     def test_cylinder_and_noise(self):
         # Full wrap, 2 mm vertically and about 2 mm around the cylinder.
@@ -106,122 +80,294 @@ class MaterialTests(unittest.TestCase):
                     np.testing.assert_array_equal(fn(code, xyz[order], rgb[order]), out[order])
         np.testing.assert_array_equal(rgb, neutral(xyz))
 
-    def test_neck_back_and_override(self):
+    def test_v2_roster_and_rendered_contrast(self):
+        spec = (ROOT / 'docs/V2_REWORK_SPEC.md').read_text(encoding='utf-8')
+        rows = re.findall(r'^\| `([0-9a-z ]+)` ', spec.split('### B2.')[1], flags=re.M)
+        codes = [c for row in rows for c in row.split()]
+        self.assertCountEqual(codes, cm.ADULT_CODES)
+        audit = json.loads((ROOT / 'data/v2_rejection_audit.json').read_text())
+        self.assertEqual(set(audit), cm.ADULT_CODES)
+        self.assertEqual(len(cm.ADULT_CODES), 59)
+        self.assertEqual(len({look.main for look in cm._LOOKS.values()}), 59)
+        # Probe the actual upper and the separate panel, not just the swatch.
+        p = surface([.075 / .125, 0.], [1.204, .866])
         for code in sorted(cm.ADULT_CODES):
             with self.subTest(code=code):
-                neck = 1.220 if code in ('024', '024y', '027', '027y', '031', '031y', '107', '107q') else 1.291
-                angles = np.linspace(-.14, .14, 27)
-                xyz = np.vstack([surface(angles, neck), surface(np.pi + angles, 1.181)])
-                rgb = neutral(xyz)
-                painted = cm.shade_adult(code, xyz, rgb)
-                hand_tone = (111, 171, 192)
-                override = cm.shade_adult(code, xyz, rgb, hand_tone)
-                if code in CLOSED:
-                    np.testing.assert_array_equal(painted, override)
-                    self.assertGreater(np.linalg.norm(painted.mean(0) - cm.LIGHTSKIN_RGB[code]), 24)
-                    continue
-                for texture, expected in ((painted, cm.LIGHTSKIN_RGB[code]), (override, hand_tone)):
-                    for pane in np.split(texture, 2):
-                        np.testing.assert_allclose(pane.mean(0), expected, atol=5)
-                        self.assertLessEqual(np.abs(pane.astype(float) - expected).max(), 7)
+                look = cm._LOOKS[code]
+                body = cm.shade_adult(code, p, neutral(p))[0]
+                panel = cm.shade_brief(code, p, neutral(p))[1]
+                for dye in (look.main, look.lining):
+                    self.assertLess(color(dye).mean(), 95)
+                    self.assertGreater(np.linalg.norm(color(dye) - cm.LIGHTSKIN_RGB[code]), 115)
+                for painted in (body, panel):
+                    delta = painted.astype(float) - cm.LIGHTSKIN_RGB[code]
+                    self.assertGreater(np.linalg.norm(delta), 72)
+                    self.assertLess(painted.mean(), 115)
+                if code not in FORMAL:
+                    s = cm._Surface(p, neutral(p))
+                    np.testing.assert_array_equal(body, cm._bytes(cm._textile(s, look.main, look.fabric))[0])
+                    np.testing.assert_array_equal(panel, cm._bytes(cm._textile(s, look.lining, look.lining_fabric))[1])
 
-    def test_waist_asymmetry_and_panels(self):
-        waist = surface([0., np.pi / 2, np.pi], 1.052)
-        for code in ('090', '090y', '023', '023q', '023y', '113', '098', '048y', '044y'):
-            out = cm.shade_adult(code, waist, neutral(waist))
-            np.testing.assert_allclose(out[0], cm.LIGHTSKIN_RGB[code], atol=4)
-            np.testing.assert_allclose(out[1], cm.LIGHTSKIN_RGB[code], atol=4)
-        for code in ('054', '054y'):
-            out = cm.shade_adult(code, waist, neutral(waist))
-            self.assertGreater(np.linalg.norm(out[0] - np.array(cm.LIGHTSKIN_RGB[code])), 60)
-            np.testing.assert_allclose(out[1], cm.LIGHTSKIN_RGB[code], atol=4)
-        shoulder = surface([-.78, .78], 1.282)
-        left, right = cm.shade_adult('097', shoulder, neutral(shoulder)).astype(float)
-        self.assertGreater(np.linalg.norm(left - right), 100)
-        for code in sorted(cm.ADULT_CODES - CLOSED):
-            with self.subTest(code=code):
-                sample = surface([0, np.pi / 2, np.pi / 2, np.pi], [.854, .854, .948, .854])
-                panel = cm.shade_brief(code, sample, neutral(sample)).astype(float)
-                tone = np.array(cm.LIGHTSKIN_RGB[code])
-                np.testing.assert_allclose(panel[1], tone, atol=3)
-                self.assertTrue(np.all(np.linalg.norm(panel[[0, 2, 3]] - tone, axis=1) > 15))
-                if not cm._LOOKS[code].hem:
-                    top = cm.shade_adult(code, sample, neutral(sample))
-                    np.testing.assert_array_equal(top[[0, 1, 3]], panel[[0, 1, 3]])
-
-    def test_collar_and_slit_placement(self):
-        # The collar and the bridge over each opening must remain fabric.
-        front = surface(0., [1.220, 1.298, 1.345])
-        for code in ('024', '024y', '027', '027y', '031', '031y', '107', '107q'):
-            colors = cm.shade_adult(code, front, neutral(front)).astype(float)
-            residual = np.linalg.norm(colors - cm.LIGHTSKIN_RGB[code], axis=1)
-            self.assertLess(residual[0], 8., code)
-            self.assertGreater(min(residual[1:]), 30., code)
-        sides = surface([-np.pi / 2, np.pi / 2], .864)
-        for code, openings in {'022': (False, True), '022x': (False, True),
-                               '022e': (False, True), '145': (True, False),
-                               '107': (True, True), '107q': (True, True),
-                               '113': (True, True), '022y': (False, False)}.items():
-            colors = cm.shade_adult(code, sides, neutral(sides)).astype(float)
-            residual = np.linalg.norm(colors - cm.LIGHTSKIN_RGB[code], axis=1)
-            np.testing.assert_array_equal(residual < 7., openings, err_msg=code)
-
-    def test_joins_and_hem_clearance(self):
-        for code in sorted(cm.ADULT_CODES - CLOSED):
-            look = cm._LOOKS[code]
-            if look.hem:
-                hem = surface([0., np.pi], look.hem - .011)
-                out = cm.shade_adult(code, hem, neutral(hem))
-                np.testing.assert_allclose(out, np.tile(cm.LIGHTSKIN_RGB[code], (2, 1)),
-                                           atol=1, err_msg=code)
-        back = surface(np.pi, .972)
-        for code in ('022', '022x', '022e', '052', '052y'):
-            out = cm.shade_adult(code, back, neutral(back))
-            np.testing.assert_allclose(out[0], cm.LIGHTSKIN_RGB[code], atol=3, err_msg=code)
-        bridge = surface(0., 1.108)
-        for code in ('090', '090y'):
-            out = cm.shade_adult(code, bridge, neutral(bridge))
-            np.testing.assert_allclose(out[0], color('351b45'), atol=7, err_msg=code)
-
-    def test_opaque_styles_and_empty_tiles(self):
+    def test_opaque_ceremonial_panels_and_empty_tiles(self):
         cylinder = surface(np.linspace(-np.pi, np.pi, 93), np.linspace(.72, 1.38, 113)[:, None])
         rgb = neutral(cylinder)
-        for code in sorted(CLOSED):
+        self.assertEqual({c for c, look in cm._LOOKS.items() if isinstance(look, cm._Formal)}, FORMAL)
+        self.assertEqual(len({cm._LOOKS[c].motif for c in FORMAL}), len(FORMAL))
+        for code in sorted(FORMAL):
             with self.subTest(code=code):
-                original = cm.shade_adult(code, cylinder, rgb)
-                recolored = cm.shade_adult(code, cylinder, rgb, (24, 166, 231))
-                np.testing.assert_array_equal(recolored, original)
-                lining = cm.shade_brief(code, cylinder, rgb)
-                self.assertLess(np.max(np.abs(np.diff(lining.reshape(113, 93, 3).astype(int), axis=0))), 4)
-        for fn, code in ((cm.shade_adult, '050'), (cm.shade_brief, '050'), (daywear.shade, '025')):
-            empty = fn(code, cylinder[:0], rgb[:0])
-            self.assertEqual(empty.shape, (0, 3))
-            self.assertEqual(empty.dtype, np.uint8)
+                shell = cm.shade_adult(code, cylinder, rgb)
+                np.testing.assert_array_equal(shell, cm.shade_adult(code, cylinder, rgb, (24, 166, 231)))
+                np.testing.assert_array_equal(shell, cm.shade_brief(code, cylinder, rgb))
+                self.assertGreater(np.ptp(shell.astype(float), axis=0).max(), 38.)
+        for code in ALL:
+            fns = (daywear.shade,) if code in YOUTH else (cm.shade_adult, cm.shade_brief)
+            for fn in fns:
+                empty = fn(code, cylinder[:0], rgb[:0])
+                self.assertEqual(empty.shape, (0, 3))
+                self.assertEqual(empty.dtype, np.uint8)
+
+    def test_skin_and_override(self):
+        # Back opening away from the clasp; thigh below the 770 mm tape.
+        theta = np.linspace(-.71, .71, 79)
+        xyz = np.vstack([surface(np.pi + theta, 1.088), surface(np.pi + theta, 1.245),
+                         surface(theta, .752), surface(theta, 1.380)])
+        for code in sorted(OPEN):
+            with self.subTest(code=code):
+                for tone in (cm.LIGHTSKIN_RGB[code], (111, 171, 192)):
+                    out = cm.shade_adult(code, xyz, neutral(xyz), tone)
+                    self.assertLessEqual(np.abs(out.astype(float) - tone).max(), 6)
+                default = cm.shade_adult(code, xyz, neutral(xyz))
+                np.testing.assert_array_equal(default, cm.shade_adult(code, xyz, neutral(xyz),
+                                                                      cm.LIGHTSKIN_RGB[code]))
+
+    def test_measured_mesh_and_opaque_layers(self):
+        sheer = {c: cm._LOOKS[c] for c in OPEN if cm._LOOKS[c].sheer < 1.}
+        self.assertEqual(set(sheer), set('010 021 021x 024 024y 025y 031 031y 034 034y 037 037y '
+                                        '052 052y 091 091y 100 107 107q 113 145 163'.split()))
+        p = surface(np.linspace(0., np.pi / 2, 151), 1.227)
+        s = cm._Surface(p, neutral(p))
+        black, white = np.zeros_like(p), np.full_like(p, 255.)
+        for code, look in sorted(sheer.items()):
+            with self.subTest(code=code):
+                self.assertTrue(.30 <= look.sheer <= .48)
+                transmittance = (cm._veil(s, look, white) - cm._veil(s, look, black)) / 255.
+                expected = (1. - look.sheer) * (1. - .42 * s.rim)
+                np.testing.assert_allclose(transmittance, np.repeat(expected[:, None], 3, axis=1),
+                                           atol=2e-6)
+                self.assertTrue((np.diff(transmittance[:, 0]) <= 1e-6).all())
+                # One visible mesh sample in every look plus two opaque
+                # samples. Only the first may change with the underlying tone.
+                u, y = .016, 1.264
+                if look.neckline == 'sheer_bodysuit':
+                    u, y = .105, 1.065
+                elif look.accent == 'waist':
+                    u, y = .095, 1.036
+                elif look.accent == 'mandarin':
+                    u, y = .122, 1.205
+                elif look.neckline == 'underboob':
+                    u, y = .141, 1.229
+                xyz = surface(np.array([u, .080, 0.]) / .125, [y, 1.204, .866])
+                a = cm.shade_adult(code, xyz, neutral(xyz), (220, 204, 189)).astype(float)
+                b = cm.shade_adult(code, xyz, neutral(xyz), (60, 44, 29)).astype(float)
+                t = (1. - look.sheer) * (1. - .42 * cm._Surface(xyz, neutral(xyz)).rim[0])
+                np.testing.assert_allclose(a[0] - b[0], t * 160, atol=1.)
+                np.testing.assert_array_equal(a[1:], b[1:])
+
+    def test_upper_patterns_and_cutouts(self):
+        shapes = {cm._LOOKS[c].neckline for c in OPEN}
+        self.assertEqual(shapes, {'micro_bra', 'underboob', 'deep_sling', 'keyhole_open',
+                                  'harness_corset', 'sheer_bodysuit'})
+
+        def contrast(code, u, height):
+            x = surface(np.asarray(u) / .125, height)
+            out = cm.shade_adult(code, x, neutral(x))
+            return np.linalg.norm(out.astype(float) - cm.LIGHTSKIN_RGB[code], axis=1)
+
+        # Each line samples a feature and a neighbouring opening.
+        for code, arc, height, empty in (
+            ('023', [.065, .065, .065, .065], [1.205, 1.115, 1.04, 1.29], [0, 1, 1, 1]),
+            ('036y', [.065, .065, .065], [1.21, 1.17, 1.08], [0, 1, 1]),
+            ('049', [0., 0., .072, .125], [1.025, 1.068, 1.20, 1.20], [0, 1, 0, 1]),
+            ('022', [0., 0., .046], [1.288, 1.125, 1.052], [0, 1, 0]),
+            ('021', [.069, .140, .265], [1.06, 1.007, 1.228], [0, 0, 1]),
+        ):
+            np.testing.assert_array_equal(contrast(code, arc, height) < 8, empty, err_msg=code)
+        for code in ('027', '027y', '100', '107', '107q'):
+            with self.subTest(code=code):
+                span = np.linspace(-.08, .08, 321)
+                width = (contrast(code, span, 1.172) < 8).sum() * .0005
+                self.assertTrue(.110 <= width <= .136, width)
+                heights = np.linspace(1., 1.30, 301)
+                length = (contrast(code, 0., heights) < 8).sum() * .001
+                self.assertTrue(.195 <= length <= .214, length)
+                np.testing.assert_array_equal(contrast(code, 0., [1.041, 1.176, 1.289]) < 8,
+                                              [False, True, False])
+        # The off-centre cross is a real difference between the shoulders.
+        left, right = contrast('097', [-.041, .041], 1.254)
+        self.assertGreater(abs(left - right), 60)
+        for cut, depth in [('plunge', 1.07), ('halter', 1.06)]:
+            x = surface([0, 0, np.pi / 2, np.pi], [depth + .025, 1.184, 1.104, 1.012])
+            d = cm._upper(cm._Surface(x, neutral(x)), replace(cm._LOOKS['049'], neckline=cut))
+            self.assertTrue((d < 0.).all())
+
+    def test_back_cuts_waistband_and_garters(self):
+        def panel(code, x, height, back=True):
+            theta = np.arcsin(np.asarray(x) / .14)
+            p = surface(np.pi - theta if back else theta, height)
+            rgb = cm.shade_brief(code, p, neutral(p))
+            return np.linalg.norm(rgb.astype(float) - cm.LIGHTSKIN_RGB[code], axis=1)
+
+        for code in sorted(OPEN):
+            with self.subTest(code=code):
+                look = cm._LOOKS[code]
+                self.assertEqual(look.garters, code != '044y')
+                # Same waist and centre coordinates on both entry points.
+                sample = surface([0., np.pi, np.pi / 2, np.pi / 2], [.854, .854, .854, .95])
+                p = cm.shade_brief(code, sample, neutral(sample))
+                open_area = np.linalg.norm(p.astype(float) - cm.LIGHTSKIN_RGB[code], axis=1) < 8
+                np.testing.assert_array_equal(open_area, [False, False, True, False])
+                if not look.hem:
+                    np.testing.assert_array_equal(p, cm.shade_adult(code, sample, neutral(sample)))
+                strong = panel(code, np.linspace(-.056, .056, 449), .855) > 16
+                width = strong.sum() * .25
+                if look.back_cut == 'thong':
+                    self.assertTrue(24. <= width <= 32., width)
+                else:
+                    self.assertEqual(look.back_cut, 'cheeky')
+                    self.assertTrue(94. <= width <= 112., width)
+                band = np.linspace(.93, .975, 451)
+                edge = surface(np.pi / 2, band)
+                d = np.linalg.norm(cm.shade_brief(code, edge, neutral(edge)).astype(float)
+                                   - cm.LIGHTSKIN_RGB[code], axis=1)
+                self.assertTrue(11 <= (d > 16).sum() * .1 <= 14.5)
+                for back, x in ((False, .068), (True, .062)):
+                    for sign in (-1, 1):
+                        span = np.linspace(-.010, .010, 201) + sign * x
+                        mm = (panel(code, span, .785, back) > 16).sum() * .1
+                        self.assertAlmostEqual(mm, 8. if look.garters else 0., delta=.7)
+                        levels = [.761, .778, .797, .828]
+                        strap = panel(code, sign * x, levels, back)
+                        np.testing.assert_array_equal(strap > 16., [False] + [look.garters] * 3)
+
+        x = surface([np.pi, np.pi, np.pi / 2, np.pi / 2], [.790, .835, .827, .95])
+        s = cm._Surface(x, neutral(x))
+        high = replace(cm._LOOKS['044y'], back_cut='high_v')
+        under = cm._brief(s, high, cm.LIGHTSKIN_RGB['044y'])
+        d = np.linalg.norm(under - cm.LIGHTSKIN_RGB['044y'], axis=1)
+        np.testing.assert_array_equal(d > 12., [False, True, False, True])
+
+    def test_overlay_slits_and_bias(self):
+        minis = {c for c in OPEN if cm._LOOKS[c].hem}
+        self.assertEqual(minis, set('021 021x 034 034y 093 093y 107 107q 145 163'.split()))
+        for code in sorted(minis):
+            with self.subTest(code=code):
+                look = cm._LOOKS[code]
+                self.assertIn(look.hem, (.80, .81))
+                sides = surface([-np.pi / 2, np.pi / 2], .864)
+                rgb = neutral(sides)
+                colors = cm.shade_adult(code, sides, rgb)
+                panel = cm.shade_brief(code, sides, rgb)
+                openings = [look.slit in ('both', 'left'), look.slit in ('both', 'right')]
+                np.testing.assert_array_equal((colors == panel).all(1), openings)
+                # No central tongue of lining protrudes below the hem.
+                lip = surface([0., np.pi], look.hem - .001)
+                np.testing.assert_allclose(cm.shade_adult(code, lip, neutral(lip)),
+                                           np.tile(cm.LIGHTSKIN_RGB[code], (2, 1)), atol=6)
+                hem = surface([0., np.pi], look.hem - .011)
+                np.testing.assert_array_equal(cm.shade_adult(code, hem, neutral(hem)),
+                                              cm.shade_brief(code, hem, neutral(hem)))
+        xy = surface([-.84, .84], .810)
+        dye = cm.shade_adult('093', xy, neutral(xy)).astype(float)
+        self.assertGreater(np.linalg.norm(dye[0] - dye[1]), 90.)
 
     def test_folds_piping_and_reflection_profiles(self):
-        xyz = surface(.288, 1.14)
+        xyz = surface(.080 / .125, 1.204)
         for code in ALL:
             shade = daywear.shade if code in YOUTH else cm.shade_adult
             dark, normal, light = [shade(code, xyz, neutral(xyz, level)).mean()
                                    for level in (25, 140, 239)]
             self.assertLess(dark, normal, code)
             self.assertLess(normal, light, code)
-        # A real transverse profile, not the name of a material in the table.
-        arc = np.linspace(.025, .146, 300)
-        body = surface(arc / .125, 1.14)
-        for code in ('050', '049', '114'):
-            value = cm.shade_adult(code, body, neutral(body)).mean(1)
-            high = value > np.median(value) + 29.
+        # Resolve both highlights on a transverse profile of actual cloth.
+        arc = np.linspace(.031, .107, 601)
+        body = surface(arc / .125, 1.190)
+        s = cm._Surface(body, neutral(body))
+        for code in ('050', '022', '114'):
+            dye = cm.shade_adult(code, body, neutral(body)).astype(float)
+            high = dye.mean(1) > np.median(dye.mean(1)) + 30.
             self.assertEqual(np.count_nonzero(np.diff(high.astype(int)) == 1), 2, code)
-        velvet = cm.shade_adult('092', body, neutral(body)).mean(1)
-        silk = cm.shade_adult('145', body, neutral(body)).mean(1)
+            base = color(cm._LOOKS[code].main) * (.82 - .24 * s.rim[:, None])
+            shine = (.56 * np.exp(-((s.ridge - .063) / .007) ** 2)
+                     + .30 * np.exp(-((s.ridge - .100) / .0045) ** 2))
+            np.testing.assert_allclose(dye, base + (255. - base) * shine[:, None], atol=1.)
+        velvet = cm._textile(s, '521126', 'velvet').mean(1)
+        silk = cm._textile(s, '521126', 'silk').mean(1)
         self.assertLess(np.ptp(velvet), .6 * np.ptp(silk))
-        edge = surface(0., np.arange(.817, .826, .0001))
+        edge = surface(0., np.arange(.801, .813, .0001))
         trim = cm.shade_brief('050', edge, neutral(edge)).astype(float)
-        near = np.linalg.norm(trim - color('c8d6f5') * .95, axis=1) < 15
-        width = near.sum() * .1
-        self.assertGreaterEqual(width, 1.)
-        self.assertLessEqual(width, 3.)
+        near = np.linalg.norm(trim - color(cm._LOOKS['050'].trim) * .94, axis=1) < 15
+        self.assertTrue(1. <= near.sum() * .1 <= 3.)
+
+    def test_atlas_routes_and_shared_carriers(self):
+        # Use the real material router. A shared AC is painted once by its
+        # owner, so all editions must agree on the separate donor atlas.
+        import stockings
+        import wardrobe
+        xyz = surface(np.linspace(-np.pi, np.pi, 93), np.linspace(.77, 1.36, 79)[:, None])
+        rgb = neutral(xyz)
+        regions = np.arange(len(xyz)) % 2
+        lining = (regions == 1) & (xyz[:, 1] <= .978)
+        for code in ALL:
+            with self.subTest(code=code):
+                if code in YOUTH:
+                    expected = daywear.shade(code, xyz, rgb)
+                else:
+                    expected = cm.shade_adult(code, xyz, rgb)
+                    expected[lining] = cm.shade_brief(code, xyz[lining], rgb[lining])
+                np.testing.assert_array_equal(wardrobe._shade(code, xyz, rgb, regions), expected)
+        for carrier in stockings.LINED:
+            owner = stockings.owner(carrier)
+            group = stockings.STYLES[carrier][0].split()
+            for variant in group[1:]:
+                with self.subTest(carrier=carrier, pair=(owner, variant)):
+                    np.testing.assert_array_equal(cm.shade_brief(owner, xyz, rgb),
+                                                  cm.shade_brief(variant, xyz, rgb))
+
+    def test_back_axis_and_scallop_clearance(self):
+        # A +/-0 texel on the back meridian must not alias a front cross.
+        meridian = surface(np.pi, np.linspace(1.18, 1.31, 261))
+        meridian[:, 0] = 0.
+        for code in ('022', '097', '114'):
+            shades = cm.shade_adult(code, meridian, neutral(meridian)).astype(float)
+            self.assertLessEqual(np.abs(shades - cm.LIGHTSKIN_RGB[code]).max(), 6.)
+        for code in ('091', '091y', '163'):
+            for theta in (np.arcsin(.068 / .14), np.pi - np.arcsin(.062 / .14)):
+                y = np.linspace(.78, .838, 59)
+                x = .14 * np.sin(theta)
+                p = surface(np.arcsin((x + np.linspace(-.006, .006, 121)) / .14), y[:, None])
+                if theta > np.pi / 2:
+                    p[:, 2] *= -1
+                shades = cm.shade_brief(code, p, neutral(p)).astype(float)
+                delta = np.linalg.norm(shades - cm.LIGHTSKIN_RGB[code], axis=1)
+                widths = (delta.reshape(len(y), -1) > 16).sum(1) * .1
+                self.assertLessEqual(np.max(np.abs(widths - 8)), .7)
+                self.assertLessEqual(np.ptp(widths), .3)
+
+    def test_extreme_input_and_no_seam_dependence(self):
+        xyz = surface(np.linspace(-np.pi, np.pi, 131), np.linspace(.725, 1.406, 97)[:, None])
+        x0 = xyz.copy()
+        rgb = np.resize(np.array([[0, 0, 0], [255, 255, 255], [231, 97, 42]], np.uint8), xyz.shape)
+        orig = rgb.copy()
+        with np.errstate(over='raise', invalid='raise', divide='raise'):
+            for code in sorted(cm.ADULT_CODES):
+                for fn in (cm.shade_adult, cm.shade_brief):
+                    with self.subTest(code=code, shader=fn.__name__):
+                        full = fn(code, xyz, rgb)
+                        for run in (slice(None, None, 7), slice(None, None, -17)):
+                            np.testing.assert_array_equal(fn(code, xyz[run], rgb[run]), full[run])
+                        self.assertTrue(np.isfinite(full).all())
+        np.testing.assert_array_equal(xyz, x0)
+        np.testing.assert_array_equal(rgb, orig)
 
     def test_daywear_is_opaque(self):
         xyz = surface([0., np.pi / 2, np.pi], 1.14)
@@ -232,14 +378,16 @@ class MaterialTests(unittest.TestCase):
             np.testing.assert_array_equal(out[1], np.rint(.9 * np.asarray(dye)))
             self.assertTrue((out[1] < out[0]).all())
 
+
 def render_sheets(folder):
-    """Unroll the same cylinder, supersampling the 1–3 mm boundaries."""
+    """Supersampled, unrolled inspection swatches; not character renders."""
     from PIL import Image, ImageDraw, ImageFont
 
     folder.mkdir(parents=True, exist_ok=True)
-    paper, ink, muted, line = '#f3f1ec', '#17242e', '#566673', '#d1d7d8'
+    paper, ink, muted, line = '#eeeef2', '#231c34', '#5f5e72', '#dedde5'
+    tiny = ImageFont.load_default(size=13)
     small = ImageFont.load_default(size=15)
-    label = ImageFont.load_default(size=19)
+    label = ImageFont.load_default(size=20)
     heading = ImageFont.load_default(size=34)
     dye = {'025': '99c6e7', '039': 'c1acdd', '048': '1f4e42'}
     slab_w, slab_h, scale = 172, 290, 2
@@ -248,50 +396,57 @@ def render_sheets(folder):
     angles = np.r_[theta, theta + np.pi]
     levels = 1.38 - (np.arange(th)[:, None] + .5) * .66 / th
     full = surface(angles, levels)
-    panel = surface(angles, np.linspace(.976, .80, 76)[:, None])
+    panel = surface(angles, np.linspace(.976, .754, 168)[:, None])
 
     def swatch(shader, code, coords, height):
         out = shader(code, coords, neutral(coords)).reshape(-1, 2 * tw, 3)
         return Image.fromarray(out).resize((2 * slab_w, height), Image.Resampling.LANCZOS)
 
     for page, letter in enumerate('ab'):
-        sheet = Image.new('RGB', (8 * 380 + 64, 4 * 455 + 156), paper)
+        sheet = Image.new('RGB', (8 * 380 + 64, 4 * 495 + 154), paper)
         draw = ImageDraw.Draw(sheet)
-        draw.text((40, 30), 'TRACK B    /    MATERIAL STUDIES', ink, font=heading)
-        draw.text((40, 82), 'BIND SPACE    0.72 - 1.38 m      /      FRONT + BACK      /      '
-                  'UNROLLED ELLIPTIC CYLINDER      /      UNIFORM INPUT RGB 140', muted, font=small)
-        draw.text((sheet.width - 40, 34), f'{letter.upper()}    {page*31+1:02d} - {page*31+31:02d}   /   62',
+        draw.text((40, 29), 'TRACK B    /    MATERIAL ATLAS    +    V2', ink, font=heading)
+        draw.text((40, 79), 'BIND SPACE     0.72 - 1.38 m      /      FRONT + BACK      /      '
+                  'UNROLLED ELLIPTIC CYLINDER      /      INPUT RGB 140', muted, font=small)
+        draw.text((sheet.width - 40, 32), f'{letter.upper()}    {page*31+1:02d} - {page*31+31:02d}   /   62',
                   ink, font=heading, anchor='ra')
         for j, code in enumerate(ALL[page * 31:page * 31 + 31]):
             col, row = j % 8, j // 8
-            x, y = 32 + col * 380, 120 + row * 455
-            draw.rounded_rectangle((x, y, x + 368, y + 442), 12, fill='#ffffff', outline=line)
-            draw.text((x + 12, y + 12), code, ink, font=label)
+            x, y = 32 + col * 380, 118 + row * 495
+            draw.rounded_rectangle((x, y, x + 368, y + 482), 12, fill='#ffffff', outline=line)
+            draw.text((x + 12, y + 11), code, ink, font=label)
             if code in YOUTH:
                 shader, name, tone = daywear.shade, 'DAYWEAR', dye[code]
+                desc = 'UNCHANGED   /   OPAQUE DAY DRESS'
             else:
                 look = cm._LOOKS[code]
-                shader, name, tone = cm.shade_adult, look.fabric.upper(), look.main
-            draw.text((x + 74, y + 15), name, muted, font=small)
+                shader, name, tone = cm.shade_adult, look.fabric.upper().replace('_', ' '), look.main
+                if isinstance(look, cm._Formal):
+                    desc = 'CEREMONIAL   /   ' + look.motif.upper()
+                else:
+                    desc = look.neckline.upper().replace('_', ' ') + '   /   ' + look.back_cut.upper()
+                    if look.sheer < 1.:
+                        desc += f'   /   MESH {look.sheer:.2f}'
+            draw.text((x + 75, y + 15), name, muted, font=small)
+            draw.rounded_rectangle((x + 246, y + 14, x + 269, y + 29), 4, fill='#' + tone)
             draw.text((x + 356, y + 15), '#' + tone.upper(), ink, font=small, anchor='ra')
             sheet.paste(swatch(shader, code, full, slab_h), (x + 12, y + 46))
             if code in YOUTH:
-                draw.text((x + 12, y + 365), 'OPAQUE DAY DRESS', muted, font=small)
-                desc = {'025': 'ICE BLUE', '039': 'LAVENDER', '048': 'FOREST GREEN'}[code]
+                draw.text((x + 12, y + 382), 'NO DONOR PANEL', muted, font=small)
             else:
-                sheet.paste(swatch(cm.shade_brief, code, panel, 38), (x + 12, y + 355))
-                desc = 'OPAQUE LINING' if code in CLOSED else look.neckline.upper() + '  /  ' + look.waist.upper()
-            draw.rectangle((x + 183, y + 46, x + 184, y + 393), fill='white')
-            draw.text((x + 12, y + 408), desc, muted, font=small)
-        x, y = 32 + 7 * 380, 120 + 3 * 455
-        draw.rounded_rectangle((x, y, x + 368, y + 442), 12, fill=ink)
-        draw.text((x + 24, y + 28), 'READING THE SHEET', 'white', font=label)
+                sheet.paste(swatch(cm.shade_brief, code, panel, 83), (x + 12, y + 347))
+            draw.rectangle((x + 183, y + 46, x + 184, y + 430), fill='white')
+            draw.text((x + 12, y + 451), desc, muted, font=tiny)
+        x, y = 32 + 7 * 380, 118 + 3 * 495
+        draw.rounded_rectangle((x, y, x + 368, y + 482), 12, fill=ink)
+        draw.text((x + 24, y + 28), 'READING THE ATLAS', 'white', font=label)
         for k, text in enumerate(('LEFT     Front, centred on +Z', 'RIGHT   Back, centred on -Z',
-                                  '', 'TOP       Full garment surface', 'STRIP    Separate panel, 0.80 - 0.976 m',
-                                  '', 'No skin openings on opaque styles.', 'Daywear has no separate panel.',
+                                  '', 'TOP       Full garment surface', 'STRIP    Donor panel, 0.754 - 0.976 m',
+                                  '', 'MESH    Fabric opacity at normal incidence',
+                                  'Ceremonial panels are fully opaque.', 'Daywear has no donor panel.',
                                   '', 'Synthetic material samples only.', 'Not an in-game mesh preview.')):
-            draw.text((x + 24, y + 86 + k * 29), text, '#e1e7eb', font=small)
-        path = folder / f'materials-sheet-{letter}.png'
+            draw.text((x + 24, y + 83 + k * 29), text, '#e9e7f4', font=small)
+        path = folder / f'materials-sheet-{letter}-v2.png'
         sheet.save(path)
         with Image.open(path) as check:
             check.verify()

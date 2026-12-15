@@ -13,7 +13,6 @@ import ast
 from collections import Counter
 import json
 from pathlib import Path
-import re
 import struct
 import sys
 import tempfile
@@ -38,6 +37,7 @@ import stockings
 import wardrobe
 
 AUDIT = json.loads((ROOT/'data/model_geometry_audit.json').read_text())
+REJECTIONS = json.loads((ROOT/'data/v2_rejection_audit.json').read_text())
 DENSITIES = ((64, 28), (48, 20), (24, 12), (16, 8), (8, 4))
 FULL = set('010 021 021x 023 023q 025y 033y 034 039y 041 048y 049 049y 050 050y '
            '052 052y 091 091y 093y 098 100 107 107q 113 145'.split())
@@ -65,7 +65,7 @@ def skirt_mesh(code, n, h, flare):
     low, _ = cuts.CUTS[code]
     x = (.17 + flare*(1-t)*.215)*np.sin(theta)
     z = (.13 + flare*(1-t)*.125)*np.cos(theta)
-    y = low+(1.045-low)*t
+    y = low+(cuts.PIVOT-low)*t
     return np.stack((x, y, z), axis=-1).reshape(-1, 3).astype('f'), grid_faces(n, h)
 
 
@@ -122,9 +122,9 @@ def low_elbow_donor(level):
     return p, n, uv, tri, ids, weights
 
 
-def swatch(code, w=181, h=134, rear=False):
+def swatch(code, w=181, h=134, rear=False, limits=(.805,.53)):
     # Uniform screen-space samples across a projected cylinder.
-    nx, y = np.meshgrid(np.linspace(-1., 1., w), np.linspace(.805, .53, h))
+    nx, y = np.meshgrid(np.linspace(-1., 1., w), np.linspace(*limits, h))
     nz = np.sqrt(np.maximum(0., 1.-nx*nx)) * (-1 if rear else 1)
     n = np.stack((nx, np.zeros_like(y), nz), axis=-1).reshape(-1, 3)
     xyz = np.stack((.091+.063*nx, y, -.012+.063*nz), axis=-1).reshape(-1, 3)
@@ -132,14 +132,15 @@ def swatch(code, w=181, h=134, rear=False):
 
 
 class AuditTests(unittest.TestCase):
-    def test_roster_matches_enumerated_plan_and_summary(self):
-        groups = (cuts.BODY, cuts.FITTED, cuts.SLIT)
-        plan = (ROOT/'docs/PLAN.md').read_text()
-        self.assertEqual([len(g) for g in groups], [17, 33, 9])
-        for i, group in enumerate(groups, 1):
-            table = plan.split(f'### Group {i} ')[1].split('### Group ')[0]
-            rows = [s.split('|')[1] for s in table.splitlines() if s.startswith('| `')]
-            self.assertCountEqual(re.findall(r'`([0-9]{3}[a-z]?)`', ' '.join(rows)), group)
+    def test_v2_roster_and_summary(self):
+        micro = set('021 021x 034 034y 093 093y 107 107q 145 163'.split())
+        self.assertEqual((len(cuts.BODY), len(cuts.MICRO_SLIT)), (49, 10))
+        self.assertEqual(set(cuts.MICRO_SLIT), micro)
+        self.assertEqual(set(cuts.BODY), set(REJECTIONS)-micro)
+        self.assertEqual(cuts.PELVIS_COVER,
+                         {c for c, a in REJECTIONS.items() if a['body_cov']['pelvis'] >= 80})
+        self.assertEqual(FULL, {c for c, a in REJECTIONS.items() if a['full_stocking']})
+        self.assertEqual(set(REJECTIONS), materials.ADULT_CODES)
         self.assertEqual(AUDIT.keys(), wardrobe.CODES)
         self.assertEqual(cuts.CUTS.keys(), materials.ADULT_CODES)
         youth = {c for c, row in AUDIT.items() if row['is_minor_p1']}
@@ -195,8 +196,10 @@ class AuditTests(unittest.TestCase):
                 skirt = ('Sk' in cloth or any(k.startswith(('Skirt', 'Apron')) for k in parts))
                 if code in cuts.BODY and skirt and lo[1] < .91:
                     expected = {'remove', 'facing', 'bridge'}
-                    if code in cuts.RIBBONS:
+                    if code == '113':
                         expected.add('hem')
+                    if code == '092':
+                        expected.add('brief')
                     self.assertIn(what, expected, (code, island))
                 if code not in cuts.BODY and skirt and lo[1] < .75:
                     self.assertIn(what, ('hem', 'remove'), (code, island))
@@ -204,11 +207,11 @@ class AuditTests(unittest.TestCase):
                     fitted.append(island)
             if model['is_minor_p1']:
                 continue
-            if code in cuts.FITTED or code in cuts.SLIT or code in cuts.RIBBONS:
+            if code in cuts.MICRO_SLIT or code == '113':
                 self.assertTrue(fitted, code)
             else:
                 self.assertFalse(fitted, code)
-            if code in cuts.FITTED:
+            if code in cuts.MICRO_SLIT:
                 largest = max(r['verts'] for r in fitted)
                 floors = [min(r['bbox'][1] for r in fitted if r['verts'] >= cutoff)
                           for cutoff in (0, largest*.25)]
@@ -290,7 +293,7 @@ class AuditTests(unittest.TestCase):
                 self.assertEqual(decision(code, row), expected, (code, row))
 
         check('100', lambda r: {'Hip','Leg1','Leg1Twist','Spine1'} <= set(r['parts'])
-              and r['bbox'][1] < .6 and r['verts'] > 50, 'hem', [127,123,75,59])
+              and r['bbox'][1] < .6 and r['verts'] > 50, 'remove', [127,123,75,59])
         check('100', lambda r: set(r['cloth']) & {'Lc','Rc'} and r['bbox'][2] < -.25,
               'remove', [88,88,80,80])
         check('100', lambda r: set(r['cloth']) & {'Lc','Rc'} and r['bbox'][2] > -.15,
@@ -305,7 +308,9 @@ class AuditTests(unittest.TestCase):
         check('113', lambda r: '_Keep' in r['shape'] and r['bbox'][4] < .25,
               'remove', [154,154,153,153,115,115,85,85])
         check('113', lambda r: '_Keep' in r['shape'] and r['bbox'][1] < .20
-              and r['bbox'][4] > 1., 'hem', [154,154,225,224,74,72,52,52])
+              and r['bbox'][4] > 1., 'remove', [154,154,225,224,74,72,52,52])
+        check('113', lambda r: '_Keep' in r['shape'] and r['bbox'][1] == .625
+              and r['bbox'][4] > 1.12, 'hem', [217,217])
 
         # The audit lists these extra FSHPs but doesn't contain their faces.
         # Exercise the owner's bounds, with a negative control for adjacent chains.
@@ -319,6 +324,91 @@ class AuditTests(unittest.TestCase):
             for bone in chains+[other]:
                 action = wardrobe._island(code, False, name, np.asarray(bounds), {'Jnt_C_'+bone})
                 self.assertEqual(action == 'remove', bone != other, (code, bone))
+
+    def test_v2_structural_guards(self):
+        panel = {'Jnt_C_Hip', 'Jnt_C_Spine1', 'Jnt_C_SkirtC0'}
+        for c in sorted(materials.ADULT_CODES):
+            for top in (1.12, 1.121, 1.32):
+                q = np.array([[-.29,.63,-.19],[.29,top,.20]])
+                action = wardrobe._island(c, c in FULL, 'Dress', q, panel)
+                if c in cuts.MICRO_SLIT:
+                    expected = 'hem'
+                elif top <= 1.12 and (c in FULL or REJECTIONS[c]['body_cov']['pelvis'] >= 80):
+                    expected = 'remove'
+                else:
+                    expected = 'hem' if c == '113' else 'facing'
+                self.assertEqual(action, expected, (c, top))
+                self.assertNotEqual(wardrobe._island(c, False, 'CD_Body__Mat_Body', q, panel), 'remove')
+        # AC_835 replaces the old apron, but never assume a graft without
+        # checking the actual per-model flag.
+        self.assertEqual(wardrobe._island('010', False, 'Dress',
+                         np.array([[-.29,.63,-.19],[.29,1.10,.20]]), panel), 'facing')
+        self.assertEqual(REJECTIONS['054']['body_cov']['pelvis'], 23)
+        self.assertEqual(REJECTIONS['024y']['body_cov']['calves'], 22)
+        legs = [r for r in AUDIT['024y']['dress_islands'] if r['verts'] == 316 and 'Knee' in r['parts']]
+        self.assertEqual([decision('024y', r) for r in legs], ['hose', 'hose'])
+
+    def test_v2_rejection_inventory(self):
+        # Run the *post-V1* audit independently of the original source audit.
+        # Its tags are candidate flags, not instructions to delete gloves,
+        # fingers, the prosthetic forearm or one-piece torsos.
+        tally = Counter()
+        actions = {}
+        for code, model in sorted(REJECTIONS.items()):
+            def evaluate(row):
+                q = np.asarray([row[d] for d in 'xyz']).T
+                return wardrobe._island(code, model['full_stocking'], row['shape'], q, set(row['joints']))
+            rows = [(r, evaluate(r)) for r in model['suspects']]
+            actions[code] = rows
+            tally.update(k for _, k in rows)
+            for r, kind in rows:
+                if 'bulky_hip_or_waist_flange' not in r['tags'] or r['y'][0] >= 1.04:
+                    continue
+                parts, _ = outer.families(r['joints'])
+                if not any(outer.arm_joint(k) for k in parts) and code in (
+                        '010','025y','033','036','041','044','048y','052','052y','091','091y','099','100'):
+                    self.assertIn(kind, {'remove','bridge','brief','facing'}, (code, r))
+
+        def check(c, criterion, count, allowed=('remove',)):
+            matches = [(r, k) for r, k in actions[c] if criterion(r)]
+            self.assertEqual(len(matches), count, (c, len(matches), count))
+            for r, k in matches:
+                self.assertIn(k, allowed, (c, r))
+
+        def tagged(t):
+            return lambda row: t in row['tags']
+
+        collar = tagged('collar_or_pauldron')
+        hip = tagged('bulky_hip_or_waist_flange')
+        greave = tagged('shin_greave')
+        for c, n in [('163',16), ('024y',9), ('039y',7), ('098',5), ('114y',12), ('145',13)]:
+            check(c, collar, n)
+        check('163', greave, 12)
+        check('024y', greave, 2)
+        check('024y', lambda r: hip(r) and r['y'][0] < 1.03, 61)
+        check('027y', lambda r: collar(r) and r['y'][0] >= 1.25, 13)
+        check('114', lambda r: collar(r) and 'Neck' in r['joints'], 28)
+        check('041', lambda r: collar(r) and r['y'][1] > 1.32 and r['z'][0] < 0, 8)
+        check('093y', lambda r: any('__Sl_' in j for j in r['joints']), 10)
+        check('049y', lambda r: hip(r) and max(r['x'][0], -r['x'][1]) >= .145, 10)
+        for c, n in [('010',18), ('044',6), ('098',10), ('100',13)]:
+            check(c, hip, n)
+        for c, n in [('097',37), ('097y',20)]:
+            check(c, lambda r: hip(r) and r['y'][1] <= 1.12, n)
+        for c, n in [('022e',4), ('022x',4), ('022y',25)]:
+            check(c, lambda r: hip(r) and r['y'][1] <= 1.12, n)
+            check(c, lambda r: '_EvilArm' in r['shape'] and r['y'][0] >= 1.235, 2)
+            check(c, lambda r: '_EvilArm' in r['shape'] and r['x'][0] < -.47
+                  and r['y'][1] > 1.32, 1, (None,))
+        for c, sizes in [('037y',[834,835]), ('050',[458,458]), ('054y',[407,408,89,89]),
+                         ('027y',[104,105,127,132]), ('039y',[268,268,568,568]),
+                         ('091y',[304,307,309,310])]:
+            actual = [r['verts'] for r, k in actions[c] if 'bulky_arm_or_sleeve' in r['tags']
+                      and r['verts'] in sizes and k == 'remove']
+            self.assertCountEqual(actual, sizes, c)
+        self.assertEqual(sum(tally.values()), 1377)
+        print(f'\nV2 audit: 49 BODY + 10 MICRO_SLIT; 1377 candidate bounds checked. '
+              f'Before live sleeve coverage: {dict(tally)}.')
 
     def test_dispatch_strictness(self):
         xyz = np.array([[.01, 1.17, .085], [0, .87, .11], [.11, .53, .07]], 'f')
@@ -423,9 +513,14 @@ def pleated_113():
         pleat = 1+.06*np.cos(6*angle+25*t)
         x = (.165+.237*(1-t))*np.sin(angle)*pleat
         z = (.125+.227*(1-t))*np.cos(angle)*pleat
-        y = .188+.886*t
+        y = .625+.505*t
         p = np.stack((x,y,z),-1).reshape(-1,3).astype('f')
-        meshes.append((p, grid_faces(n,h), ['Jnt_C_Hip','Jnt_C_ClothCD1__Sk_00']))
+        faces = grid_faces(n,h)
+        if n == 24:
+            # A narrow diagonal fold across three consecutive rings. At
+            # full lift this trim triangle reverses and limits *all* LODs.
+            faces = np.vstack((faces, [126,149,172]))
+        meshes.append((p, faces, ['Jnt_C_Hip','Jnt_C_ClothCD1__Sk_00']))
     return meshes
 
 
@@ -523,25 +618,22 @@ class GeometryTests(unittest.TestCase):
                     self.assertTrue(np.all(np.diff(out[:, 1].reshape(h, n), axis=0) > 0))
                     np.testing.assert_allclose(p[-n:], out[-n:], atol=1.e-6)
                     triangles += len(faces)
-                    if code in cuts.FITTED:
-                        self.assertTrue(np.all((out[:n, 1] >= .78) & (out[:n, 1] <= .85)))
-                        if flare:
-                            # At the hem and lower hip, every azimuth must
-                            # contract, not just the left/right boundaries.
-                            keep = np.arange(len(p)) < n*max(1, h//2)
-                            r0 = np.hypot(p[keep, 0], p[keep, 2])
-                            r1 = np.hypot(out[keep, 0], out[keep, 2])
-                            self.assertTrue(np.all(r1 < r0), code)
-                            self.assertLess(r1.max(), .19)
-                    if code in cuts.SLIT:
-                        self.assertAlmostEqual(float(out[n//4, 1]), .938, places=5)
-                        other = .938 if code in cuts.DOUBLE else cuts.SLIT[code][1]
-                        self.assertAlmostEqual(float(out[3*n//4, 1]), other, places=5)
-                        self.assertAlmostEqual(float(out[0, 1]), float(out[n//2, 1]), places=5)
-                    if code in cuts.RIBBONS:
-                        self.assertTrue(out[n//4, 1] > out[0, 1]+.15)
-                    if code in cuts.BODY and code not in cuts.RIBBONS:
-                        self.assertGreaterEqual(float(out[:, 1].min()), .824)
+                    centre = cuts.CUTS[code][1]
+                    self.assertAlmostEqual(float(out[0,1]), centre, places=5)
+                    self.assertAlmostEqual(float(out[n//2,1]), centre, places=5)
+                    self.assertAlmostEqual(float(out[n//4,1]), .945, places=5)
+                    other = .945 if code in cuts.DOUBLE or code in cuts.BODY else centre
+                    self.assertAlmostEqual(float(out[3*n//4,1]), other, places=5)
+                    if code in cuts.MICRO_SLIT:
+                        self.assertTrue(.80 <= centre <= .82)
+                    else:
+                        self.assertTrue(.81 <= centre <= .84)
+                    if flare:
+                        keep = np.arange(len(p)) < n*max(1, h//2)
+                        r0 = np.hypot(p[keep, 0], p[keep, 2])
+                        r1 = np.hypot(out[keep, 0], out[keep, 2])
+                        self.assertTrue(np.all(r1 < r0), code)
+                        self.assertLess(r1.max(), .19, code)
         print(f'\nGeometry: 59 cuts x 2 source profiles x 5 densities; {triangles} '
               'signed triangles, 0 reversals, 0 non-finite coordinates.')
 
@@ -555,7 +647,7 @@ class GeometryTests(unittest.TestCase):
             two = np.repeat(p[::7], 2, axis=0)
             wardrobe._hem(two, code)
             np.testing.assert_array_equal(two[::2], two[1::2])
-            if code in cuts.SLIT:
+            if code in cuts.MICRO_SLIT:
                 y = cuts.CUTS[code][0]
                 epsilon = 1.e-6
                 edge = np.array([[.30, y, z] for z in (-epsilon, 0., epsilon)])
@@ -568,6 +660,101 @@ class GeometryTests(unittest.TestCase):
             cuts.raise_opening(p, code)
             self.assertTrue(np.all(np.diff(p[:, 1]) > 0))
             self.assertTrue(np.allclose(p[[0,-1]], before[[0,-1]]))
+
+    def test_hourglass_positive_derivative(self):
+        np.testing.assert_allclose(cuts.hourglass(np.array([.78,.90,1.04])), [.85,.93,.83])
+        radius = np.linspace(.02, 3.8, 4097)
+        minimum = 1.
+        for y in (.78,.84,.90,.965,1.,1.04,1.07):
+            points = np.column_stack((.165*.6*radius, np.full_like(radius,y), .125*.8*radius))
+            jac = wardrobe._jacobian(cuts.bridge, points[::11], '010')
+            minimum = min(minimum, float(np.linalg.det(jac).min()))
+            cuts.bridge(points, '010')
+            fit = np.hypot(points[:,0]/.165, points[:,2]/.125)
+            extra = np.maximum(radius-cuts.hourglass(y), 0.)
+            t = np.clip((1.07-y)/.10, 0., 1.)
+            expected = radius-t*t*(3-2*t)*(extra-extra/(1+18*extra))
+            np.testing.assert_allclose(fit, expected, atol=1e-12)
+            self.assertTrue((np.diff(fit) > 0).all())
+            np.testing.assert_array_equal(points[:,1], y)
+        self.assertGreater(minimum, 0.)
+        print(f'\nHourglass: 7 heights x 4097 nested radii, strictly increasing; '
+              f'min sampled bridge Jacobian {minimum:.8f}.')
+
+    def test_v2_puff_resolution(self):
+        for code, size in [('037y',835), ('050',458), ('054y',407), ('027y',132),
+                           ('039y',568), ('091y',310), ('093y',294)]:
+            row = next(r for r in REJECTIONS[code]['suspects']
+                       if r['verts'] == size and 'bulky_arm_or_sleeve' in r['tags'])
+            side = 1 if sum(row['x']) > 0 else -1
+            # Synthetic connected strips, using the audited bone sets and
+            # extents. Not original vertices or an inferred skin surface.
+            x1, x2 = sorted(row['x'], key=abs)
+            p, f, names = strip_mesh(x1,x2,row['joints'],*row['y'][::-1],n=32)
+            p[:,2] = np.repeat(row['z'],32)
+            garment = (p,f,names)
+            specs = [(row['shape'], [garment]*2), ('ShadowModel__Mat_Dress', [garment]*2)]
+            skin = lambda s: strip_mesh(.16*s, .46*s, ['Jnt_L_Arm1','Jnt_L_Arm2'])
+            specs.append(('CD_'+code+'_Body__Mat_Body', [skin(-side), skin(side)]))
+            for lods in tailor_scene(code, specs)[:2]:
+                (q, kept), (_, removed) = lods
+                np.testing.assert_array_equal(kept, f)
+                self.assertFalse(removed.any(), code)
+                np.testing.assert_array_equal(q[:,0], p[:,0])
+                real = (abs(p[:,0]) >= .18) & (abs(p[:,0]) <= .45)
+                self.assertLess(np.max(abs(q[real,2]+.016)), np.max(abs(p[real,2]+.016)), code)
+                self.assertTrue(np.all(np.linalg.det(wardrobe._jacobian(outer.slim_arm,p,code))>0))
+            if code == '050':
+                # Horizontal support alone is not a shoulder.
+                low = strip_mesh(.16*side,.46*side,['Jnt_L_Arm1'],ya=1.23)
+                scene = tailor_scene(code, [specs[0], (specs[2][0],[low])])
+                self.assertTrue(scene[0][0][1].any())
+        print('\nPuffs: 7 audited sleeve bounds x visible/shadow, fitted on gaps, '
+              'removed above continuous same-side skin.')
+
+    def test_v2_arm_tubes_and_ankles(self):
+        for n, h in DENSITIES:
+            theta, x = np.meshgrid(2*np.pi*np.arange(n)/n, np.linspace(.18,.45,h))
+            y = 1.44-.85*x+.1*np.hypot(1., .85)*np.cos(theta)
+            z = -.016+.1*np.sin(theta)
+            p = np.stack((x,y,z),-1).reshape(-1,3)
+            f = grid_faces(n,h)
+            q = p.copy()
+            outer.slim_arm(q,'054y')
+            a,b,c = p[f].transpose(1,0,2)
+            u,v,w = q[f].transpose(1,0,2)
+            dots = (np.cross(b-a,c-a)*np.cross(v-u,w-u)).sum(1)
+            self.assertTrue(np.all(dots>0))
+            self.assertLess(np.max(abs(q[:,2]+.016)), .053)
+        hose = strip_mesh(.05,.10,['Jnt_L_Knee','Jnt_L_Leg2','Jnt_C_Hip'],.84,.236)
+        bow = strip_mesh(.061,.132,['Jnt_L_Leg2'],.308,.143)
+        name = 'CD_024y_Dress__Mat_Dress'
+        left, ribbon = tailor_scene('024y', [(name,[hose]), (name,[bow])])
+        q, f = left[0]
+        np.testing.assert_array_equal(f, hose[1])
+        self.assertFalse(ribbon[0][1].any())
+        self.assertLess(float(q[:,1].min()), .16)
+        self.assertTrue(np.all(np.diff(q[:10,1])<0))
+        self.assertTrue(np.all(np.linalg.det(wardrobe._jacobian(cuts.ankle_024y,hose[0],'024y'))>0))
+
+    def test_v2_waist_closure(self):
+        codes = {stockings.owner(ac) for ac in stockings.HIGH_JOIN}
+        self.assertEqual(codes, {'010','048y','052','052y'})
+        self.assertTrue(stockings.HIGH_JOIN <= stockings.FULL)
+        self.assertTrue(all(REJECTIONS[c]['body_cov']['waist'] < 20 for c in codes))
+        for n,h in DENSITIES:
+            theta,y = np.meshgrid(2*np.pi*np.arange(n)/n, np.linspace(.825,.973,h))
+            p = np.stack((.141*np.sin(theta),y,.11*np.cos(theta)),-1).reshape(-1,3)
+            normals = p.copy()
+            normals[:,1] = 0
+            normals /= np.linalg.norm(normals,axis=1,keepdims=True)
+            f = grid_faces(n,h)
+            q, norm, _, faces, _, _ = stockings.extended_waist((p,normals,None,f,None,None))
+            self.assertGreater(float(q[:,1].max()), 1.046)
+            self.assertTrue(np.all(np.diff(q[:,1].reshape(h,n),axis=0)>0))
+            self.assertTrue(np.all(oriented_area(q,faces)>0))
+            np.testing.assert_array_equal(q[p[:,1]<=.881],p[p[:,1]<=.881])
+            np.testing.assert_allclose(np.linalg.norm(norm,axis=1),1.)
 
     def test_low_elbows_and_spine2_waist(self):
         palette = stockings.carrier_palette(DONOR_BONES, DONOR_INDICES, CARRIER)
@@ -677,6 +864,34 @@ class HosieryTests(unittest.TestCase):
         print(f'All {sum(v.top is not None for v in hosiery.LOOK.values())} cuff styles: '
               'pinch below skin luminance, exposed samples exact LightSkin RGB.')
 
+    def test_v2_pearl_and_lace(self):
+        for key in ('sheer_white_20d','sheer_white_25d'):
+            fibre = hosiery.FIBRES[key]
+            self.assertTrue(.24 <= fibre.opacity <= .32)
+            self.assertGreater(fibre.lustre, .10)
+        # The two normals have identical grazing attenuation. Only the
+        # production gloss lobe should raise the positive-X highlight.
+        n = np.array([[.265,0,.964],[-.265,0,.964]])
+        for code in ('025y','010'):
+            rgb = hosiery.shade(code, np.array([[.091,.6,.055]]*2), n)
+            self.assertGreater(int(rgb[0].sum()), int(rgb[1].sum()))
+            fibre = hosiery.FIBRES[hosiery.LOOK[code].finish]
+            self.assertLess(np.linalg.norm(rgb[1].astype(float)-materials.LIGHTSKIN_RGB[code]),
+                            np.linalg.norm(rgb[1].astype(float)-fibre.tint))
+        for c, look in hosiery.LOOK.items():
+            if look.top is None:
+                continue
+            d = np.array([.046,.045,.042,.021,.005,.000,-.018])
+            nx = np.sin(np.pi/16)
+            normals = np.array([[0,0,1], [nx,0,np.sqrt(1-nx*nx)]])
+            xyz = np.column_stack((np.full(len(d),-.091), look.top-d, np.full(len(d),.061)))
+            front, scallop = [hosiery.shade(c, xyz, np.tile(normal, (len(d),1))) for normal in normals]
+            np.testing.assert_array_equal(front[0], front[1])
+            self.assertLess(int(front[2].sum()), int(scallop[2].sum()), c)
+            self.assertLess(int(front[4].sum()), int(front[0].sum()), c)
+            np.testing.assert_array_equal(front[-1], materials.LIGHTSKIN_RGB[c])
+        print('Pearl opacity: 20D 0.25 / 25D 0.30; 34 scalloped cuffs bounded to 45 mm.')
+
     def test_native_islands(self):
         stock = Image.new('L', (1024, 1024))
         draw = ImageDraw.Draw(stock)
@@ -703,6 +918,14 @@ class HosieryTests(unittest.TestCase):
         self.assertEqual(masks[hosiery.NAMES['Long73']][426,148], 255)
         self.assertEqual(masks[hosiery.NAMES['LongStrap']][361,194], 255)
         self.assertEqual(masks[hosiery.NAMES['LongStrap']][361,400], 0)
+        for kind, base in [('Long',430), ('Long73',425), ('LongStrap',430)]:
+            mask = masks[hosiery.NAMES[kind]]
+            self.assertEqual([int(mask[base, u]) for u in (148,160,434,446)], [255,0,0,255])
+            self.assertTrue(np.all(mask[base+3, 140:175] == 255))
+        for kind, first in [('Crew',600), ('Knee',503), ('Tights',280)]:
+            mask = masks[hosiery.NAMES[kind]]
+            self.assertFalse(mask[:first,148].any())
+            self.assertTrue(np.all(mask[first:733,148] == 255))
 
     def test_every_structural_atlas(self):
         atlas = stockings.leg_atlas(cylinder(64, 24), size=256)
@@ -744,12 +967,12 @@ def packed_mesh(g):
                  '_t0': (0x0e02, 16, 0), '_u0': (0x1205, 20, 0),
                  '_i0': (0x0903, 24, 0), '_w0': (0x1705, 28, 0)}
         vb = dict(attrs=attrs, stride=stride, file_off=len(buf))
-        shape = dict(name='ShadowModel__Mat_Dress' if shadow else 'CD_031_Dress__Mat_Dress',
+        shape = dict(name='ShadowModel__Mat_Dress' if shadow else 'CD_021_Dress__Mat_Dress',
                      bone_ptr=0, bone_cnt=len(bones), vb=vb, lods=[])
         start = 0
         indices = []
         for n, h in levels:
-            p, faces = skirt_mesh('031', n, h, 1)
+            p, faces = skirt_mesh('021', n, h, 1)
             torso = np.array([[-.11,1.06,-.08], [.14,1.16,.09], [.08,1.31,-.03]])
             cape = np.array([[-.24,.87,-.21], [.25,1.09,-.17], [.18,1.33,-.05]])
             points = np.vstack((p, torso, cape)).astype('f')
@@ -802,7 +1025,7 @@ def donor_check(g):
             OUT_ROMFS=root, read_lod_geom=read, find_islands=g.find_islands,
             parse_bfres_all_lods=lambda _: (DONOR_BONES, DONOR_INDICES, shapes),
             bntx_decode_img=lambda *_: template)
-        build = wardrobe.full_length(fixture, CARRIER, {'CD_041': .166, 'CD_049y': 0.})
+        build = wardrobe.full_length(fixture, CARRIER, {'CD_041': .166, 'CD_049y': 0., 'CD_010': 0.})
         with patch.object(materials, 'shade_brief', wraps=materials.shade_brief) as lining:
             lods, image = build('801')
             assert lining.call_count == 1 and lining.call_args.args[0] == '041'
@@ -816,13 +1039,22 @@ def donor_check(g):
             assert np.isfinite(p).all() and np.max(ib) < len(CARRIER)
             assert np.abs(p[:, 0]).max() < .16
             np.testing.assert_allclose(weights.sum(1), 1., atol=1.e-6)
+        with patch.object(materials, 'shade_brief', wraps=materials.shade_brief) as lining:
+            high, _ = build('810')
+            assert lining.call_args.args[1][:,1].max() > 1.06
+        for p,n,uv,faces,ib,weights in high:
+            assert p[-8:,1].max() > 1.07
+            assert p[:-8,1].max() <= .955001
+            np.testing.assert_array_equal(uv[-8:], lods[0][2][-8:])
+            np.testing.assert_allclose(np.linalg.norm(n[-8:],axis=1), 1., atol=1e-6)
+        assert lods[0][0][-8:,1].max() < .98  # separate cached waist profiles
         partial = [cylinder(n,h) for n,h in DENSITIES]
         lined, _ = build('802', partial)
         assert all(len(a[0]) == len(b[0])+8 for a,b in zip(lined,partial))
         heels, _ = build('828')
         assert len(heels) == 5 and all(q[0][:,1].min() == 0. for q in heels)
     print('Synthetic graft: 5 levels, distinct front/rear donor UVs and albedo, '
-          'AC_801 low elbows + Spine2, AC_802 lined partial and AC_828 to foot verified.')
+          'AC_801 low elbows + Spine2, AC_810 high join, AC_802 lined partial and AC_828 to foot verified.')
 
 
 def asset_table_check(g):
@@ -902,7 +1134,8 @@ def generator_checks():
     check_113(g)
     donor_check(g)
     assert len(g.LOOKS) == 33
-    assert len(g.NATIVE_SOCKS) == 21
+    assert len(g.NATIVE_SOCKS) == 20
+    assert stockings.BY_MODEL['CD_100'] == '835' and '835' in stockings.FULL
     assert set(g.NATIVE_SOCKS).isdisjoint(stockings.BY_MODEL)
     for code in materials.ADULT_CODES:
         if 'CD_'+code in g.NATIVE_SOCKS:
@@ -914,11 +1147,11 @@ def generator_checks():
             assert preset is None
 
     buf, shapes, bones, records = packed_mesh(g)
-    wardrobe._tailor(g, buf, '031', bones, list(range(len(bones))), shapes)
+    wardrobe._tailor(g, buf, '021', bones, list(range(len(bones))), shapes)
     for shape, level, before, original in records:
         p,n,_,f,ib,w = g.read_lod_geom(buf, shape, level)
         expected = before[:-6].copy()
-        wardrobe._hem(expected, '031')
+        wardrobe._hem(expected, '021')
         np.testing.assert_allclose(p[:-6], expected)
         np.testing.assert_array_equal(p[-6:], before[-6:])
         np.testing.assert_array_equal(f[:-1], original[:-1])
@@ -934,7 +1167,7 @@ def generator_checks():
         tangents, sign = g.unpack_snorm10(raw)
         assert np.all(sign == 3)
         assert np.max(abs(np.sum(n*tangents, axis=1))) < .005
-    print('Generator checks: 33 LOOKS / 21 native presets; real read_lod_geom + find_islands '
+    print('Generator checks: 33 LOOKS / 20 native presets / AC_835; real read_lod_geom + find_islands '
           'on 5 synthetic buffers + shadow; packed frames, palette and winding passed.')
 
 
@@ -948,16 +1181,16 @@ def _plate(title, subtitle, height):
     draw.rectangle((0,0,1560,118), fill='#142e31')
     _label(draw, (42,18), title, 39, '#ffffff')
     _label(draw, (44,75), subtitle, 19, '#b6d7d2')
-    _label(draw, (1517,31), 'TRACK A    /    029f2cc1', 21, '#a2d9c8', 'ra')
+    _label(draw, (1517,31), 'TRACK A   V2    /    81b0fbd0', 21, '#a2d9c8', 'ra')
     return canvas, draw
 
 
 def preview_hosiery(path):
-    canvas, draw = _plate('Hosiery   /   material samples',
-                          'Synthetic cylinders, front + back. Colour before lighting and texture compression.', 1120)
+    canvas, draw = _plate('Hosiery   /   pearl & lace',
+                          'Synthetic cylinders, front + back. Colour before lighting and texture compression.', 1290)
     examples = [
         ('050','Black 15D'), ('098','Black 20D'), ('031','Back seam 20D'),
-        ('037','White 20D'), ('024','Pearl white 25D'), ('091','Milk white 30D'),
+        ('037','Pearl 20D  /  25%'), ('024','Pearl 25D  /  30%'), ('091','Milk white 30D'),
         ('033','Caramel 15D'), ('054','Plum 15D'), ('021','Charcoal 15D'),
         ('049','Crimson facing'), ('010','Ivory facing'), ('100','Single tape'),
     ]
@@ -973,61 +1206,83 @@ def preview_hosiery(path):
         if look.top is None:
             desc = 'Continuous'
         else:
-            desc = f'Cuff at {look.top:.2f} m'
+            desc = f'Lace top at {look.top:.2f} m'
         _label(draw, (x+16,y+181), desc, 16, '#54716f')
         skin = materials.LIGHTSKIN_RGB[c]
         draw.rounded_rectangle((x+350,y+183,x+371,y+201), radius=3, fill=skin)
         _label(draw, (x+472,y+181), '#'+bytes(skin).hex().upper(), 16, '#54716f', 'ra')
-    _label(draw, (42,1069), 'Reference albedo, not a game render. Native binary skin masks store coverage and a single tint, not these continuous RGB gradients.', 18)
-    canvas.save(path/'hosiery-swatches.png')
+    for i, (c, label) in enumerate([('025y','Pearl 20D'), ('049','Crimson'), ('100','Black + tape')]):
+        x, y = 36+i*500, 1056
+        draw.rounded_rectangle((x,y,x+486,y+160), radius=13, fill='#ffffff')
+        _label(draw, (x+16,y+12), label+'   /   45 mm cuff detail', 19)
+        _label(draw, (x+469,y+14), 'CD_'+c, 16, '#54716f', 'ra')
+        top = hosiery.LOOK[c].top
+        sample = swatch(c, 454, 100, limits=(top+.011,top-.054))
+        canvas.paste(Image.fromarray(sample), (x+16,y+45))
+    _label(draw, (42,1240), 'Synthetic albedo, not an in-game render. Binary skin masks retain a scalloped edge and one tint, not continuous RGB gradients.', 18)
+    canvas.save(path/'hosiery-swatches-v2.png')
+
+
+def v1_front(code, z, y):
+    """Frozen V1 front-axis formula for the comparison graph only."""
+    if code == '113':
+        pivot = float(y.max())
+        d = pivot-y
+        scale = 1/(1+d*(1/(pivot-.68)-1/(pivot-.19)))
+        return z*scale, pivot-d*scale
+    low, hem = {'025y':(.16,.81), '091y':(.04,.81), '107':(.21,.78)}[code]
+    t = np.maximum((1.045-y)/(1.045-low), 0.)
+    h = np.where(y < low, hem+.055*(y-low), y+(hem-low)*t)
+    limit = .969+.047*np.exp(-((h-.911)/.081)**2)
+    excess = np.maximum(z/.125-limit,0.)
+    return z-.125*cuts._smooth(t/.32)*(excess-excess/(1+9*excess)), h
 
 
 def preview_profiles(path):
-    canvas, draw = _plate('Cut profiles   /   longitudinal sections',
-                          'Identical synthetic flares, fitted with the production transforms. Labels and axes in metres.', 956)
-    profiles = [('010', '01   /   Ribbon'), ('049y', '01   /   Facing'),
-                ('031', '02   /   Fitted'), ('107', '03   /   Double slit')]
-    key = [('#a6a8af', 'Source flare'), ('#10796e', 'Front section'), ('#a34834', 'Side section')]
-    for i, (colour, text) in enumerate(key):
-        x = 46+264*i
+    canvas, draw = _plate('Silhouette   /   V1 vs V2',
+                          'Same synthetic flare in each pair. Front depth and side width are measured from the centre axis.', 956)
+    profiles = [('025y','Facing',.207,.271), ('091y','Facing',.335,.367),
+                ('107','Double slit',.265,.34), ('113','Projective',.234,.26)]
+    key = [('#85919e','V1 front'), ('#10796e','V2 front'), ('#b05237','V2 side')]
+    for i, (colour, label) in enumerate(key):
+        x = 46+214*i
         draw.line((x,158,x+44,158), fill=colour, width=5)
-        _label(draw, (x+56,144), text, 18)
-    _label(draw, (1515,140), 'Vertical axis: height     /     Horizontal axis: radial distance', 18, '#47605e', 'ra')
-    for i, (code, label) in enumerate(profiles):
+        _label(draw, (x+56,144), label, 18)
+    _label(draw, (1515,140), 'Height (m)   /   Radius (mm)       49 fitted bodices   +   10 micro slits', 18, '#47605e', 'ra')
+    for i, (code, label, front, side) in enumerate(profiles):
         x, y = 34+375*i, 198
         draw.rounded_rectangle((x,y,x+362,y+662), radius=14, fill='#ffffff')
         _label(draw, (x+21,y+16), label, 23)
-        _label(draw, (x+342,y+20), 'CD_'+code, 15, '#54716f', 'ra')
-        # Positive half-section; use the same physical scale on both axes.
+        _label(draw, (x+342,y+20), 'CD_'+code, 16, '#54716f', 'ra')
+        px = lambda r: int(round(x+65+1550*(r-.075)))
+        py = lambda a: int(round(y+67+1480*(1.07-a)))
+        for h in (1.07,1.04,1.,.945,.90,.85,.80,.76):
+            draw.line((px(.075),py(h),px(.25),py(h)), fill='#e0e5e3', width=1)
+            _label(draw, (px(.075)-9,py(h)), f'{h:.3f}', 14, '#607a76', 'rm')
+        for r in (.075,.10,.125,.15,.175,.20,.225,.25):
+            draw.line((px(r),py(1.07),px(r),py(.76)), fill='#e0e5e3', width=1)
+            _label(draw, (px(r),py(.76)+10), str(round(r*1000)), 14, '#607a76', 'ma')
         low, _ = cuts.CUTS[code]
-        px = lambda r: int(round(x+72+645*r))
-        py = lambda a: int(round(y+69+645*(1.05-a)))
-        for h in (.30,.40,.50,.60,.70,.80,.90,1.0):
-            draw.line((px(0.),py(h),px(.409),py(h)), fill='#e0e5e3', width=1)
-            _label(draw, (px(0)-9,py(h)), f'{h:.2f}', 14, '#607a76', 'rm')
-        for r in (0.,.1,.2,.3,.4):
-            draw.line((px(r),py(1.05),px(r),py(.30)), fill='#e0e5e3', width=1)
-            _label(draw, (px(r),py(.30)+9), f'{r:.1f}', 14, '#607a76', 'ma')
-        # Source is round so front/side differences in the fitted samples
-        # come from the actual angular rise, not different input radii.
-        radius = np.linspace(.385, .16, 512)
-        heights = np.linspace(low, 1.045, len(radius))
-        traces = []
-        for side in (False, True):
-            p = np.column_stack((radius*side, heights, radius*(not side)))
+        heights = np.linspace(low, cuts.PIVOT, 512)
+        z, lateral = np.linspace(front,.105,512), np.linspace(side,.14,512)
+        traces = [v1_front(code,z,heights)]
+        for is_side in (False,True):
+            p = np.column_stack((lateral*is_side, heights, z*(not is_side)))
             wardrobe._hem(p, code)
-            traces.append((np.hypot(p[:,0], p[:,2]), p[:,1]))
-        for (r, h), (colour, _) in zip([(radius,heights), *traces], key):
-            xy = [(px(ri),py(hi)) for ri, hi in zip(r,h) if hi >= .30]
+            traces.append((np.hypot(p[:,0],p[:,2]),p[:,1]))
+        for (r, h), (colour, _) in zip(traces, key):
+            xy = [(px(ri),py(hi)) for ri, hi in zip(r,h) if .075 <= ri <= .25 and hi >= .76]
             draw.line(xy, width=4, fill=colour, joint='curve')
-            if h[0] >= .30:
+            if h[0] >= .76 and .075 <= r[0] <= .25:
                 a,b = xy[0]
                 draw.ellipse((a-5,b-5,a+5,b+5), fill=colour)
-        _label(draw, (x+21,y+593), f'Front   {traces[0][1][0]:.3f} m', 17, '#10796e')
-        _label(draw, (x+341,y+593), f'Side   {traces[1][1][0]:.3f} m', 17, '#a34834', 'ra')
-        _label(draw, (x+21,y+623), f'Source hem   {low:.3f} m', 16, '#607a76')
-    _label(draw, (40,892), 'The 049y section is an attached facing only. Separable outer panels are removed. The lower plot boundary is 0.30 m.', 18)
-    canvas.save(path/'silhouette-profiles.png')
+        r1, r2 = [1000*np.interp(.95,h,r) for r,h in traces[:2]]
+        _label(draw, (x+21,y+575), f'Front   {traces[1][1][0]:.3f} m', 17, '#10796e')
+        _label(draw, (x+341,y+575), f'Side   {traces[2][1][0]:.3f} m', 17, '#b05237', 'ra')
+        _label(draw, (x+21,y+613), f'At 0.95 m    /    {r1:.0f} to {r2:.0f} mm front', 16, '#607a76')
+    _label(draw, (40,882), 'V2 ellipse limits: 0.83 waist at 1.04 m    /    0.93 hip at 0.90 m    /    0.85 thigh at 0.78 m. The fixed plane is 1.07 m.', 18)
+    _label(draw, (40,912), 'Synthetic sections, not game models. CD_113 shows the requested rise before the per-mesh winding limit.', 17, '#47605e')
+    canvas.save(path/'silhouette-profiles-v2.png')
 
 
 if __name__ == '__main__':
@@ -1046,4 +1301,4 @@ if __name__ == '__main__':
         args.preview_dir.mkdir(parents=True, exist_ok=True)
         preview_hosiery(args.preview_dir)
         preview_profiles(args.preview_dir)
-        print('Wrote hosiery-swatches.png and silhouette-profiles.png')
+        print('Wrote hosiery-swatches-v2.png and silhouette-profiles-v2.png')
