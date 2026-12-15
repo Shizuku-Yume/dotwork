@@ -27,6 +27,7 @@ import hosiery
 import legwear
 import couture_shoes
 import skirt_panels
+import veil
 import evening
 import wardrobe
 
@@ -695,9 +696,10 @@ def build_ac024_foot_carrier_template(cd023_buf: bytes, *, full_leg=False) -> tu
     inv_arr = struct.unpack_from('<Q', bf, fskl + 0x20)[0]
     assert fskl == 0x400 and bone_dic == 0x1e58 and bone_arr == 0x440 and inv_arr == 0x1918
 
-    # The hose carrier additionally tracks the knee and thigh twist.
+    # The full garment carrier also follows the ribs, bust and upper arm.
     extra = [(10, 6, 5, 'Jnt_L_Leg1Twist'), (11, 7, 6, 'Jnt_L_Knee'),
-             (16, 12, 10, 'Jnt_R_Leg1Twist'), (18, 13, 11, 'Jnt_R_Knee')] if full_leg else []
+             (16, 12, 10, 'Jnt_R_Leg1Twist'), (18, 13, 11, 'Jnt_R_Knee'),
+             (24, 4, 16, 'Jnt_L_Bust'), (26, 4, 17, 'Jnt_R_Bust')] if full_leg else []
     append_pos = 0x868c
     new_name_ptrs: dict[str, int] = {}
     cur = append_pos
@@ -774,10 +776,14 @@ def build_ac024_foot_carrier_template(cd023_buf: bytes, *, full_leg=False) -> tu
         (15, 14, 9, 'Jnt_R_Toe'),
     ]
     if full_leg:
-        # Move three unused cloth palette entries onto existing hip and thigh
-        # joints. Keep the matrix table and inverse-bind array the same size.
+        # Spine2, neck, clavicles and arm twists retain AC_024's binds.
         m2b = struct.unpack_from('<Q', bf, fskl+0x18)[0]
-        for bi, pi, name in ((6,1,'Jnt_L_Leg1'), (12,12,'Jnt_R_Leg1'), (2,13,'Jnt_C_Hip')):
+        for pi in (0, 14, 24, 25, 26, 27):
+            matrix = np.eye(4,dtype=np.float32)
+            matrix[:3] = np.frombuffer(bf,'<f4',12,inv_arr+48*pi).reshape(3,4)
+            inv_bind_by_pal[pi] = matrix
+        for bi, pi, name in ((6,1,'Jnt_L_Leg1'), (12,12,'Jnt_R_Leg1'), (2,13,'Jnt_C_Hip'),
+                             (3,18,'Jnt_C_Spine1')):
             old = struct.unpack_from('<H',bf,m2b+2*pi)[0]
             struct.pack_into('<h',bf,bone_arr+96*old+0x2c,-1)
             struct.pack_into('<H',bf,m2b+2*pi,bi)
@@ -1026,11 +1032,14 @@ def write_skinned_ac_shoe(
     inv_bind_by_pal: dict[int, np.ndarray],
     lods_geom: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]],
     tex_bc: Image.Image,
+    *, matb: bytes | None = None,
 ):
     """Pack one skinned garment with all visible LODs and a matching shadow."""
     assert len(new_name) == 6 and new_name.startswith('AC_')
     bf = bytearray(carrier_bf)
-    mb = bytearray(zstd.decompress((BASE_ROMFS / 'Character/AC/024/AC_024.matb.zst').read_bytes()))
+    if matb is None:
+        matb = zstd.decompress((BASE_ROMFS / 'Character/AC/024/AC_024.matb.zst').read_bytes())
+    mb = bytearray(matb)
 
     _, palette, shapes = parse_bfres_all_lods(bf)
     used_bones = sorted(palette[i] for i in inv_bind_by_pal)
@@ -1660,6 +1669,8 @@ def patch_asset_table(ref_invs: dict[str, np.ndarray]):
         entries = [f'AC_{sh_id}(Jnt_C_Head)']
         if base_m in skirt_panels.BY_MODEL:
             entries.append(f'AC_{skirt_panels.BY_MODEL[base_m]}(Jnt_C_Head)')
+        if base_m in veil.BY_MODEL:
+            entries.append(f'AC_{veil.BY_MODEL[base_m]}(Jnt_C_Head)')
         if not append_garments(rec, entries):
             if base_m in PERSONAL:
                 raise ValueError(f'No garment slots: {base_m} at {rec:#x}')
@@ -2018,7 +2029,10 @@ def main():
             if ok:
                 patched_cd += 1
     print(f'  Patched {patched_cd}/{len(all_cd_targets)} female CD/BD BFRES models')
-    skirt_panels.build(g, *build_ac024_foot_carrier_template(ref_cd023, full_leg=True))
+    carrier, inv = build_ac024_foot_carrier_template(ref_cd023, full_leg=True)
+    tabs, slots = skirt_panels.carrier_tables(g, carrier, inv)
+    skirt_panels.build(g, carrier, inv, tabs, slots)
+    veil.build(g, carrier, inv, tabs)
 
     print('\n=== Step 6: Rendering offline shoe comparison ===')
     render_closeup_verification_sheets(preview)

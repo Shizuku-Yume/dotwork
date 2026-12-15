@@ -126,10 +126,27 @@ class SurfaceTests(unittest.TestCase):
                 p[:,2] = z
                 mesh,skin,cloth = pattern_cut.cut(code,(p,n,p[:,:2],f,ib,weights,n,np.ones(6)))
                 bounds = mesh[0][cloth,1]
-                self.assertTrue((bounds.max(1)<.96).any(),code)
+                lower = bounds[bounds.max(1)<=1.]
+                self.assertGreater(len(lower),0,code)
+                if hosiery.LOOK[code].top is None:
+                    self.assertGreaterEqual(lower.max(),.987,code)
+                else:
+                    self.assertLess(lower.max(),.96,code)
                 self.assertTrue((bounds.min(1)>1.03).any(),code)
                 self.assertFalse(((bounds.min(1)<1.) & (bounds.max(1)>1.)).any(),code)
                 self.assertGreater(mesh[0][skin,1].max(),1.33,code)
+                # Each of the three seams has a wall joining the skin to
+                # the raised textile, not a second surface under the cloth.
+                seam = np.intersect1d(skin,cloth)
+                points = mesh[0][seam]
+                distances = abs(points[:,1]-np.stack(pattern_cut.edges(code,points)))
+                self.assertTrue((distances.min(1)<.00056).all(),code)
+                for v in seam:
+                    adjacent = np.unique(cloth[(cloth==v).any(1)])
+                    same_uv = (mesh[2][adjacent]==mesh[2][v]).all(1)
+                    crest = adjacent[same_uv & (adjacent!=v)]
+                    self.assertEqual(len(crest),1,code)
+                    self.assertGreater(np.linalg.norm(mesh[0][crest[0]]-mesh[0][v]),.001,code)
 
     def test_neckline_shares_weights_at_uv_split(self):
         p = arc([0.,.06,-.06,0.,.06,-.06],[1.12,1.36,1.36]*2,.08)
@@ -174,14 +191,14 @@ class SurfaceTests(unittest.TestCase):
                 out = surface.shade(code, p, n)
                 original = hosiery.shade(code, p, n)
                 self.assertGreater(distance(out[::2], cm.LIGHTSKIN_RGB[code]).min(), 35)
-                # Both sides enter the same opaque waistband. Below it only
-                # +X gets the tape, starting with the original cuff colour.
+                # The raised binding casts a shadow just below the tape.
+                # Away from it, the left leg must remain unstrapped.
                 before = p[:, 1] < .895
-                left = (p[:, 0] < 0) & (p[:, 1] < .925)
+                left = (p[:, 0] < 0) & (p[:, 1] < .909)
                 np.testing.assert_array_equal(out[before], original[before])
                 np.testing.assert_array_equal(out[left], original[left])
-                np.testing.assert_array_equal(out[-2], out[-1])
                 np.testing.assert_array_equal(out[300], hosiery.LOOK[code].cuff)
+                np.testing.assert_array_equal(out[-2],out[-1])
 
     def test_stocking_sides_and_no_invented_skirt(self):
         # Sample well to either side of the lining. Under a separate
@@ -189,17 +206,47 @@ class SurfaceTests(unittest.TestCase):
         # Include the outer meridian and the fabric inside the side slits.
         p, n = legs(np.linspace(.818, .896, 79)[:, None, None],
                     np.array([1.05, np.pi / 2])[:, None], [-1, 1])
-        skirts = [code for code in CODES if cm._LOOKS[code].hem]
-        self.assertEqual(len(skirts), 10)
+        skirts = [code for code in CODES if cm._LOOKS[code].hem and hosiery.LOOK[code].top]
         for code in skirts:
             with self.subTest(code=code):
                 out = surface.shade(code, p, n)
                 np.testing.assert_array_equal(out, hosiery.shade(code, p, n))
                 old = cm.shade_adult(code, p, np.full(p.shape, 140, np.uint8))
                 self.assertGreater(distance(old, out).max(), 30)
-        # The strapless edition has neither extra trim nor a .770 cutoff.
-        p = arc(.068, np.linspace(.74, .81, 25), .09)
-        np.testing.assert_array_equal(surface.shade('044y', p, p), hosiery.shade('044y', p, p))
+        # Dense knit crosses the front later than the leg. It must not
+        # become a single horizontal stocking cutoff on the outer thigh.
+        p = arc([.068,.15], np.linspace(.74,.81,25)[:,None], .09)
+        change = distance(surface.shade('044y',p,p), hosiery.shade('044y',p,p))
+        self.assertGreater(change[-2], 20)
+        self.assertEqual(change[1::2].max(), 0)
+
+    def test_tights_have_an_independent_welt_and_reinforced_seat(self):
+        for code in CODES:
+            if hosiery.LOOK[code].top is not None:
+                continue
+            with self.subTest(code=code):
+                # Between the brief and the skin edge the same stocking has
+                # two dense raised welts, not a repeat of the brief colour.
+                p = arc(.056,1.,.075)
+                high = pattern_cut.edges(code,p)[2][0]
+                self.assertGreater(high,.985)
+                q = arc(.056, high-np.array([.004,.024,.035]), .075)
+                h = np.empty(len(q),'f')
+                rgb = surface.shade(code,q,q,relief=h)
+                self.assertGreater(h[:2].min()-h[2],.3)
+                self.assertGreater(distance(rgb[:2],rgb[2]).min(),12)
+                p = arc([.022,.079],.814,.021)
+                h = np.empty(len(p),'f')
+                surface.shade(code,p,p,relief=h)
+                self.assertGreater(h[0],h[1]+.1)
+
+    def test_bodice_relief_survives_mirrored_uv_samples(self):
+        p = arc([.046,-.046],np.linspace(1.14,1.30,201)[:,None],.12)
+        for code in ('041','022x'):
+            h = np.empty(len(p),'f')
+            surface.shade(code,p,p,relief=h)
+            self.assertGreater(np.ptp(h[::2]),.42)
+            self.assertGreater(np.ptp(h[1::2]),.42)
 
     def test_waist_meets_cloth_without_a_skin_strip(self):
         p = arc([0., .15, -.15], 1., [-.095,.0,.0])

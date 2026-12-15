@@ -16,18 +16,83 @@ import couture_materials as cm
 import skirt_art
 
 # A separate skirt replaces the former single-colour full-length suit.
+# (dye, fabric, slit, hem); slit 'none' sweeps an unbroken ring.
+# The first five keep their original AC_850..854 slots; the second wave of
+# independent minis takes AC_855..872, each dye matched to the edition's own
+# palette (see docs/PLAN.md), never the character family's shared colour.
 _EXTRA = {
-    '041': ('230f29','velvet','right'),
-    '024': ('121321','satin','left'), '024y': ('252035','velvet','both'),
-    '037': ('391339','silk','right'), '037y': ('301933','satin','left'),
+    '041': ('230f29', 'velvet', 'right', .81),
+    '024': ('121321', 'satin', 'left', .81),
+    '024y': ('252035', 'velvet', 'both', .81),
+    '037': ('391339', 'silk', 'right', .81),
+    '037y': ('301933', 'satin', 'left', .81),
+    '010': ('f2eee9', 'silk', 'none', .82),
+    '023': ('6b1628', 'silk', 'both', .82),
+    '025y': ('4d78b8', 'velvet', 'left', .81),
+    '027y': ('221d2b', 'satin', 'left', .82),
+    '033y': ('4a1c26', 'satin', 'right', .82),
+    '036y': ('681b31', 'satin', 'right', .82),
+    '039y': ('3b1d52', 'velvet', 'left', .82),
+    '044y': ('1c1a20', 'patent_wet', 'right', .80),
+    '048y': ('173c32', 'velvet', 'left', .82),
+    '050y': ('182b68', 'patent_wet', 'both', .81),
+    '052': ('b3cfe9', 'silk', 'left', .82),
+    '052y': ('a8c6e6', 'silk', 'left', .82),
+    '090': ('351b45', 'satin', 'right', .81),
+    '091': ('f3ebe8', 'satin', 'left', .81),
+    '091y': ('eed9d5', 'satin', 'left', .81),
+    '092y': ('1b2652', 'velvet', 'both', .82),
+    '099y': ('eff1f6', 'silk', 'right', .82),
+    '114y': ('1c1820', 'velvet', 'left', .81),
 }
 CODES = '021 021x 034 034y 093 093y 107 107q 145 163'.split() + list(_EXTRA)
 BY_MODEL = {'CD_' + c: str(840 + i) for i, c in enumerate(CODES)}
 
+# Per-edition drape: outward fold depth, A-line flare room, hem curve
+# (shape, amplitude, petal count or hi-lo phase), waistband lift over the
+# shared curve, and an optional flounce tier (tip height, amplitude,
+# angular tilt, phase) folded into the one closed shell.
+_DRAPE = {
+    '021': (.008, .008, ('level', 0., 0.), 0., None),
+    '021x': (.008, .008, ('level', 0., 0.), 0., None),
+    '034': (.004, .005, ('level', 0., 0.), .004, None),
+    '034y': (.004, .005, ('level', 0., 0.), .004, None),
+    '093': (.010, .012, ('level', 0., 0.), 0., None),
+    '093y': (.010, .012, ('level', 0., 0.), 0., None),
+    '107': (.005, .006, ('level', 0., 0.), 0., None),
+    '107q': (.005, .006, ('level', 0., 0.), 0., None),
+    '145': (.008, .010, ('scoop', .008, 0.), 0., None),
+    '163': (.005, .006, ('level', 0., 0.), 0., None),
+    '041': (.010, .012, ('petal', .008, 6.), .002,
+            {'tip': .868, 'amp': .024, 'tilt': .010, 'phase': .55}),
+    '024': (.008, .008, ('level', 0., 0.), .002, None),
+    '024y': (.010, .010, ('level', 0., 0.), 0., None),
+    '037': (.010, .012, ('petal', .008, 5.), 0., None),
+    '037y': (.008, .010, ('petal', .008, 5.), 0., None),
+    '010': (.012, .020, ('petal', .012, 6.), .004, None),
+    '023': (.014, .016, ('hilo', .012, .4), 0., None),
+    '025y': (.010, .014, ('petal', .010, 6.), .002, None),
+    '027y': (.006, .006, ('level', 0., 0.), .004, None),
+    '033y': (.008, .012, ('scoop', .010, 0.), 0., None),
+    '036y': (.008, .010, ('hilo', .008, .4), 0., None),
+    '039y': (.012, .018, ('petal', .012, 6.), 0., None),
+    '044y': (.004, .005, ('level', 0., 0.), .006, None),
+    '048y': (.010, .012, ('level', 0., 0.), 0., None),
+    '050y': (.006, .008, ('level', 0., 0.), .004, None),
+    '052': (.012, .022, ('petal', .014, 7.), 0., None),
+    '052y': (.010, .018, ('scoop', .010, 0.), 0., None),
+    '090': (.010, .016, ('hilo', .010, .4), 0., None),
+    '091': (.008, .010, ('petal', .008, 6.), 0., None),
+    '091y': (.008, .010, ('level', 0., 0.), 0., None),
+    '092y': (.010, .016, ('level', 0., 0.), 0., None),
+    '099y': (.012, .018, ('petal', .010, 7.), .002, None),
+    '114y': (.006, .008, ('scoop', .008, 0.), 0., None),
+}
+
 # Leave a continuous waistband above the tips of the slits.
 _SLIT_Y = .936
 _SLIT_K = 2.64                     # wedge half-angle per metre below the apex
-_WAIST_EASE = .006
+_WAIST_EASE = .0038                # clears the <=1.3 mm painted relief only
 _HEM_EASE = .013
 _LINING_IN = .0018                 # lining sits inside the shell
 # Sweep directions use _Surface's elliptical angle so the slit and waistband
@@ -63,7 +128,53 @@ def _top(a):
 
 def _sides(slit):
     return {'left': (-np.pi / 2,), 'right': (np.pi / 2,),
-            'both': (-np.pi / 2, np.pi / 2)}[slit]
+            'both': (-np.pi / 2, np.pi / 2), 'none': ()}[slit]
+
+
+def _hemline(code, look, tab, a):
+    """Per-column hem height: shaped hem curves, bias drop, slit lift."""
+    hem_y = np.full(a.shape, look.hem)
+    if look.accent == 'bias':
+        r0, _, cx0, _ = tab.sample(a, hem_y)
+        hem_y = hem_y + .070 * (cx0 + r0 * _AR * np.sin(a))
+    shape, amp, par = _DRAPE[code][2]
+    if shape == 'petal':
+        hem_y += amp * (0.5 - 0.5 * np.cos(par * a))
+    elif shape == 'hilo':
+        hem_y += amp * np.cos(a - par)
+    elif shape == 'scoop':
+        hem_y += amp * np.abs(np.sin(a))
+    for side in _sides(look.slit):
+        hem_y = np.maximum(hem_y, _SLIT_Y - abs(a - side) / _SLIT_K)
+    return hem_y
+
+
+def _topline(code, a):
+    return _top(a) + _DRAPE[code][3]
+
+
+def _relief(code, level, a, y, t):
+    """Radius above the eased contour: pleat folds, hem flare, flounce tier.
+
+    Folds only ever push cloth outwards, so the eased minimum gap over the
+    painted body relief (<=1.3 mm) survives at every crease. The fold count
+    and sweep track the painted pleats in skirt_art._CUTS; far LODs thin the
+    wave count rather than alias it.
+    """
+    fold, flare, _, _, flounce = _DRAPE[code]
+    env = _smooth((.945 - y) / .14)      # free at the hem, fitted waistband
+    pleats, _, sweep, _ = skirt_art._CUTS[code]
+    p_eff = min(pleats, max(4, _DENSITY[level][0] // 3))
+    amp = fold * min(1., p_eff / pleats + .3)
+    extra = flare * env + amp * (0.5 + 0.5 * np.cos(
+        p_eff * (a + sweep * (1 - t) ** 2))) * env
+    if flounce:
+        tip = flounce['tip'] + flounce['tilt'] * np.cos(a - flounce['phase'])
+        over = np.where(y >= tip, 1 - _smooth((y - tip) / .07),
+                        _smooth((y - (tip - .016)) / .016))
+        extra = extra + flounce['amp'] * over
+    return extra
+
 
 
 def _segments(p, faces, wy, y):
@@ -137,7 +248,7 @@ class _Tab:
     def __init__(self, y, a, r, w, cx, cz):
         self.y, self.a, self.r, self.w, self.cx, self.cz = y, a, r, w, cx, cz
 
-    def sample(self, a, y):
+    def sample(self, a, y, *, weights=True):
         """Bilinear lookup; a is periodic, y clamps to the swept band."""
         a = np.asarray(a, np.float64)
         y = np.asarray(y, np.float64)
@@ -153,9 +264,11 @@ class _Tab:
         w11 = ty * ta
         r = (self.r[yi, i0] * w00 + self.r[yi, i1] * w01
              + self.r[yi + 1, i0] * w10 + self.r[yi + 1, i1] * w11)
-        w = (self.w[yi, i0] * w00[:, None] + self.w[yi, i1] * w01[:, None]
-             + self.w[yi + 1, i0] * w10[:, None]
-             + self.w[yi + 1, i1] * w11[:, None])
+        w = None
+        if weights:
+            w = (self.w[yi, i0] * w00[:, None] + self.w[yi, i1] * w01[:, None]
+                 + self.w[yi + 1, i0] * w10[:, None]
+                 + self.w[yi + 1, i1] * w11[:, None])
         cx = self.cx[yi] + (self.cx[yi + 1] - self.cx[yi]) * ty
         cz = self.cz[yi] + (self.cz[yi + 1] - self.cz[yi]) * ty
         return r, w, cx, cz
@@ -180,8 +293,10 @@ def _slice_table(g, raw, body, dbones, dpal, car_map, level):
     faces = f[(p[f, 1].min(1) < _H[-1]) & (p[f, 1].max(1) > _H[0])]
     faces = faces[~skip[faces].any(1)]
     # Donor weights accumulated in carrier palette space (order-free).
-    wy = np.zeros((len(p), 16), np.float32)
-    ok = slots >= 0
+    on_slice = np.zeros(len(p),bool)
+    on_slice[faces] = True
+    ok = (slots>=0) & on_slice[:,None]
+    wy = np.zeros((len(p),int(slots[ok].max())+1),np.float32)
     sel = ok.ravel()
     np.add.at(wy, (np.repeat(np.arange(len(p)), 4)[sel],
                    np.clip(slots, 0, None).ravel()[sel]),
@@ -199,7 +314,7 @@ def _slice_table(g, raw, body, dbones, dpal, car_map, level):
     return _Tab(_H, ang, r, wt, cx, cz)
 
 
-def _shell(look, level, tab):
+def _shell(code, look, level, tab):
     # A complete ring at every height. Lift the hem at the slits instead of
     # clipping triangles independently (which leaves unshared cut vertices).
     na, nr = _DENSITY[level]
@@ -209,27 +324,44 @@ def _shell(look, level, tab):
     a = np.unique(np.round(a, 10))
     a[0], a[-1] = -np.pi, np.pi
     na = len(a)-1
+    hem_y = _hemline(code, look, tab, a)
+    top = _topline(code, a)
     trow = np.linspace(0., 1., nr)
-    top = _top(a)
-    hem_y = np.full(na + 1, look.hem)
-    if look.accent == 'bias':
-        r0, _, cx0, _ = tab.sample(a, hem_y)
-        hem_y = hem_y + .070 * (cx0 + r0 * _AR * np.sin(a))
-    for side in _sides(look.slit):
-        hem_y = np.maximum(hem_y, _SLIT_Y - abs(a-side)/_SLIT_K)
-    y = hem_y[:, None] + (top - hem_y)[:, None] * trow[None, :]
+    flounce = _DRAPE[code][4]
+    if flounce:
+        # Extra shared rows through the tier lip keep the fold crisp. The
+        # angular tilt stays narrower than the relief ramp, so these land
+        # inside the crease band at every column.
+        hem_mid = float(np.median(hem_y))
+        span = max(float(np.median(top)) - hem_mid, 1e-3)
+        for d in (-.016, .003):
+            ti = (flounce['tip'] + d - hem_mid) / span
+            if .02 < ti < .98 and np.abs(trow - ti).min() > .012:
+                trow = np.sort(np.concatenate((trow, [ti])))
+    nr = len(trow)
+    tt = np.tile(trow, (na + 1, 1))
+    y = hem_y[:, None] + (top - hem_y)[:, None] * tt
     aa = np.repeat(a, nr)
     yy = y.ravel()
-    tt = np.tile(trow, na + 1)
+    ttf = tt.ravel()
     r, w, cx, cz = tab.sample(aa, yy)
     ease = _WAIST_EASE + (_HEM_EASE - _WAIST_EASE) * _smooth((.945 - yy) / .15)
-    ease += .16 * r * (1 - np.cos(np.pi / _DENSITY[level][0]))
+    # A straight span must clear the contour at its midpoint, not just
+    # at its endpoints. Include the lining and the sloped hip section.
+    half_step = np.pi / _DENSITY[level][0]
+    ease += (r + ease) * (1 / np.cos(half_step) - 1)
+    # Reserve another 4 mm at the coarsest waist for stride deformation.
+    waist = _smooth((yy - .91) / .04)
+    step = np.repeat((top - hem_y) / (nr - 1), nr)
+    ease += (.5 * step * half_step + .004 * (18 / _DENSITY[level][0])**2) * waist
+    ease += _relief(code, level, aa, yy, ttf)
     dx, dz = _AR * np.sin(aa), np.cos(aa)
     pos = np.stack((cx + (r + ease) * dx, yy, cz + (r + ease) * dz), 1)
     grid = np.arange(len(aa)).reshape(na+1,nr)
     low, high = grid[:-1,:-1], grid[1:,:-1]
     faces = np.stack((low,high,high+1, low,high+1,low+1),axis=-1).reshape(-1,3)
-    return pos, aa, yy, tt, w, faces
+    return pos, aa, yy, ttf, w, faces
+
 
 
 def _normals(pos, faces):
@@ -251,9 +383,9 @@ def _boundary(faces):
     b = np.sort(idx[cnt == 1])
     return edges[b]
 
+def _geom(code, look, level, tab, car_map):
+    pos, aa, yy, tt, w, faces = _shell(code, look, level, tab)
 
-def _geom(look, level, tab, car_map):
-    pos, aa, yy, tt, w, faces = _shell(look, level, tab)
     # Coarse thigh triangles traverse a longer chord as the knee lifts.
     # Leave the extra travel in front, fading to a fitted waistband.
     x, y, z = pos.T
@@ -331,20 +463,20 @@ def _geom(look, level, tab, car_map):
 
 
 def _atlas(code, look, tab):
-    """1024² BC: fitted cloth on the shell chart, lining chart, piped edges."""
+    """1024² BC: fitted cloth on the shell chart, lining chart, piped edges.
+
+    041 also bakes a real alpha channel for the transparent lace pass: a
+    solid waist tier over variable sheer mesh and a denser scalloped lace
+    hem whose embroidered threads stay opaque; the lining chart is kept
+    translucent so it reads as a true underlayer instead of blocking the
+    lace. Every other edition stays fully opaque.
+    """
     size = 1024
     us = (np.arange(size) + .5) / size
     vs = (np.arange(size) + .5) / size
     rgb = np.empty((size, size, 3), np.float32)
     rgb[:] = cm._rgb(look.skirt) * .8
     rgb[:55] = cm._rgb(look.trim)
-    sides = _sides(look.slit)
-
-    def hem_y(a):
-        if look.accent != 'bias':
-            return np.full(a.shape, look.hem)
-        r0, _, cx0, _ = tab.sample(a, np.full(a.shape, look.hem))
-        return look.hem + .070 * (cx0 + r0 * _AR * np.sin(a))
 
     def chart(u_lo, u_hi, dye, fabric, inset, tailor):
         mu = (us >= u_lo-.01) & (us <= u_hi+.01)
@@ -352,11 +484,9 @@ def _atlas(code, look, tab):
         U, V = np.meshgrid(us[mu], vs[mv])
         a = -np.pi + np.clip((U - u_lo) / (u_hi - u_lo),0.,1.) * 2 * np.pi
         t = np.clip((V - .06) / .92, 0., 1.)
-        hy = hem_y(a.ravel()).reshape(a.shape)
-        for side in sides:
-            hy = np.maximum(hy, _SLIT_Y - abs(a-side)/_SLIT_K)
-        y = hy + t * (_top(a) - hy)
-        r, _, cx, cz = tab.sample(a.ravel(), y.ravel())
+        hy = _hemline(code, look, tab, a[0])
+        y = hy + t * (_topline(code, a[0]) - hy)
+        r, _, cx, cz = tab.sample(a.ravel(), y.ravel(), weights=False)
         r = r.reshape(a.shape)
         cx = cx.reshape(a.shape)
         cz = cz.reshape(a.shape)
@@ -368,28 +498,56 @@ def _atlas(code, look, tab):
                         .reshape(-1, 3))
         cloth = cm._textile(s, dye, fabric).reshape(a.shape + (3,))
         trim = cm._textile(s, look.trim, 'satin').reshape(a.shape + (3,))
+        thread = None
         if not inset:
-            cloth = skirt_art.decorate(code, a, t, cloth, trim)
-        d = np.minimum(np.abs(y - hy), np.abs(_top(a) - y))
+            if code == '041':
+                thread = np.zeros(a.shape, np.float32)
+                trim = .55 * trim + .45 * cm._rgb('743452')
+            cloth = skirt_art.decorate(code, a, t, cloth, trim, thread)
+        d = np.minimum(np.abs(y - hy), np.abs(_topline(code, a) - y))
         cloth = cm._mix(cloth.reshape(-1, 3), trim.reshape(-1, 3),
                         cm._step(.0018 - d.ravel(), .0014)).reshape(a.shape + (3,))
         if tailor == 'lace':
             lace = np.abs(y - hy - .006 - .002 * np.cos(24. * a)) < .0012
             cloth[lace] = trim[lace]
         elif tailor == 'mandarin':
-            seam = np.abs(_top(a) - .013 - y) < .0014
+            seam = np.abs(_topline(code, a) - .013 - y) < .0014
             cloth[seam] = trim[seam]
         rgb[np.ix_(mv,mu)] = cloth
+        return mu, mv, a, t, thread
 
-    chart(.03, .61, look.skirt, look.skirt_fabric, 0., look.accent)
-    chart(.65, .97, look.lining, look.lining_fabric, _LINING_IN, '')
+    mu_s, mv, a_sh, t_sh, thread = chart(.03, .61, look.skirt,
+                                        look.skirt_fabric, 0., look.accent)
+    mu_l, mv_l, a_ln, _, _ = chart(.65, .97, look.lining,
+                                   look.lining_fabric, _LINING_IN, '')
 
-    return Image.fromarray(np.rint(np.clip(rgb, 0, 255))
-                           .astype('u1')).convert('RGBA')
+    if code != '041':
+        return Image.fromarray(np.rint(np.clip(rgb, 0, 255))
+                               .astype('u1')).convert('RGBA')
+
+    alpha = np.full((size, size), 255., np.float32)
+    # Lower ~half of the overlay: variable transparent mesh (15-30%) with a
+    # denser scalloped lace band (45-65%) at the hem; embroidery opaque.
+    mesh = .20 + .09 * np.sin(11 * a_sh + 2.3) * np.sin(13 * t_sh + .7)
+    lace = .55 + .10 * np.cos(6 * a_sh + .4)
+    # Shape the velvet-to-net transition along the embroidered stems.
+    phase = skirt_art._CUTS[code][1] * (a_sh + skirt_art._CUTS[code][2] * (1-t_sh)**2)
+    scallop = .51 + .055 * np.cos(phase) + .016 * np.cos(2 * phase)
+    zone = mesh + (lace - mesh) * _smooth((.29 + .04*np.cos(phase) - t_sh) / .12)
+    sheer = zone + (1. - zone) * _smooth((t_sh - scallop + .12) / .24)
+    alpha[np.ix_(mv, mu_s)] = np.maximum(sheer, thread) * 255.
+    alpha[np.ix_(mv_l, mu_l)] = (.24 + .05 * np.sin(9 * a_ln)) * 255.
+    rgba = np.concatenate((rgb, alpha[:, :, None]), axis=2)
+    return Image.fromarray(np.rint(np.clip(rgba, 0, 255)).astype('u1'),
+                           'RGBA')
 
 
-def build(g, carrier, inv):
-    """Emit one closed, fully bound overlay per skirt edition."""
+def carrier_tables(g, carrier, inv):
+    """Swept hip contour + carrier-space weights for all five LODs.
+
+    Shared with other overlay builders (veil) so every garment drapes over
+    the same CD_007 donor sections.
+    """
     from compression import zstd
     bones, m2b, _ = g.parse_bfres_all_lods(carrier)
     car_map = {bones[m2b[i]]: i for i in inv}   # joint name -> carrier palette
@@ -399,11 +557,23 @@ def build(g, carrier, inv):
     body = next(s for s in dshapes if s['name'].endswith('__Mat_Body'))
     tabs = [_slice_table(g, raw, body, dbones, dpal, car_map, lv)
             for lv in range(5)]
+    return tabs, car_map
+
+
+def build(g, carrier, inv, tabs, car_map):
+    """Emit one closed, fully bound overlay per skirt edition."""
+    import veil
     for code in CODES:
         look = cm._LOOKS[code]
         if code in _EXTRA:
-            dye,fabric,slit = _EXTRA[code]
-            look = replace(look,skirt=dye,skirt_fabric=fabric,slit=slit,hem=.81)
-        lods = [_geom(look, lv, tabs[lv], car_map) for lv in range(5)]
+            dye, fabric, slit, hem = _EXTRA[code]
+            look = replace(look, skirt=dye, skirt_fabric=fabric,
+                           slit=slit, hem=hem)
+        lods = [_geom(code, look, lv, tabs[lv], car_map) for lv in range(5)]
+        image = _atlas(code, look, tabs[0])
+        matb = None
+        if code == '041':
+            lods, image = veil.with_yoke(g, carrier, code, lods, image)
+            matb = veil.material(g)
         g.write_skinned_ac_shoe('AC_' + BY_MODEL['CD_' + code], carrier, inv,
-                                lods, _atlas(code,look,tabs[0]))
+                                lods, image, matb=matb)

@@ -72,7 +72,10 @@ def check_contracts(track: str = 'all') -> None:
         assert wardrobe.CONTINUOUS == surface_colors.CODES
         panels = {mid[3:] for mid in skirt_panels.BY_MODEL}
         assert panels == ({c for c, look in couture_materials._LOOKS.items() if getattr(look, 'hem', 0)}
-                          | {'041', '024', '024y', '037', '037y'})
+                          | set(skirt_panels._EXTRA))
+        slots = [int(v) for v in skirt_panels.BY_MODEL.values()]
+        assert slots == list(range(840, 840 + len(slots))), \
+            f'skirt accessory slots must run contiguously from 840: {slots}'
         assert panels <= wardrobe.CONTINUOUS
         print(f'[OK] {len(wardrobe.CONTINUOUS)} continuous models, {len(panels)} skirt panels, {len(wardrobe.NATIVE)} native outfits')
 

@@ -19,6 +19,7 @@ import daywear
 import native_fit
 import pattern_cut
 import surface_colors
+import underlayers
 
 CODES = cm.ADULT_CODES | cm.YOUTH_CODES
 # Retain the original early-chapter outfits, separate from their later cuts.
@@ -150,19 +151,47 @@ def _atlas(g):
     return indices, samples, gutter
 
 
-def _color(g, code):
+def _maps(g, code):
     indices, samples, gutter = _atlas(g)
     rgb = np.empty((2048*2048, 3), 'u1')
+    height = np.zeros(2048*2048,'f')
     rgb[:] = cm.LIGHTSKIN_RGB[code]
     for i in range(0,len(indices),131072):
         part = samples[i:i+131072]
         xyz, normal = part[:,:3], part[:,3:6]
         take = indices[i:i+len(part)]
         active = (part[:,6]<.5) & (xyz[:,1]<1.345)
-        rgb[take[active]] = surface_colors.shade(code, xyz[active], normal[active])
+        dst = take[active]
+        h = np.empty(len(dst),'f')
+        rgb[dst] = surface_colors.shade(code,xyz[active],normal[active],relief=h)
+        height[dst] = h
     for dst,src in gutter:
         rgb[dst] = rgb[src]
-    return Image.fromarray(rgb.reshape(2048,2048,3)).convert('RGBA')
+        height[dst] = height[src]
+    yield 'BC', Image.fromarray(rgb.reshape(2048,2048,3)).convert('RGBA')
+    del rgb
+    height = height.reshape(2048,2048)
+    # Stock NM stores signed -dH/du as grey RGB and +dH/dv in alpha.
+    # Filter the thread profile before differentiation so an 8x8 ASTC block
+    # sees both sides of a welt instead of a single noisy texel.
+    soft = (height*4 + np.roll(height,1,0) + np.roll(height,-1,0)
+            + np.roll(height,1,1) + np.roll(height,-1,1))*.125
+    packed = np.empty((2048,2048,4),'u1')
+    for axis,scale in ((1,-90.),(0,90.)):
+        slope = np.gradient(soft,axis=axis)
+        channel = np.rint(128+np.clip(slope*scale,-55,55)).astype('u1')
+        if axis==1:
+            packed[:,:,:3] = channel[:,:,None]
+        else:
+            packed[:,:,3] = channel
+    yield 'NM', Image.fromarray(packed)
+    # Keep the cloth non-metallic, confining specular response to the
+    # raised stitching. Blue and alpha retain the original opacity mask.
+    mask = np.empty_like(packed)
+    mask[:,:,0] = 0
+    mask[:,:,1] = np.rint(np.clip(soft*74,0,118))
+    mask[:,:,2:] = 255
+    yield 'MU', Image.fromarray(mask)
 
 
 def _palette(g, buf, bones, palette, shadow):
@@ -293,17 +322,16 @@ def fit(g,buf,code,bones,palette,shapes,cover):
     panels = [pattern_cut.cut(code,level) for level in levels]
     pattern_cut.layout(buf,skin,dress,panels)
     for j,(level,body,cloth) in enumerate(panels):
+        underlayers.shape_lower(code,level,cloth)
         _pack(g,buf,skin,j,level,body,remap,inv,cover)
         _pack(g,buf,dress,j,level,cloth,remap,inv,cover)
     level = next(l for l in levels if _fits(shadow['lods'][0],l[3]))
     _pack(g,buf,shadow,0,level,level[3],remap,inv,cover)
-    # The old normal and mask maps emboss the removed plates even with a
-    # correct albedo. The new charts have no relationship to those UVs.
-    g.fill_constant_astc(buf,bo,f'CD_{code}_NM',(128,128,128,128))
-    g.fill_constant_astc(buf,bo,f'CD_{code}_MU',(0,0,255,255))
-    desc = g.bntx_find_brtis(buf,bo)[key]
-    image = _color(g,code)
-    if desc['fmt'] >> 8 == 0x20:
-        inject_bc7(g,buf,desc,image)
-    else:
-        g.bntx_inject_img(buf,bo,key,image,quality='-fast')
+    textures = g.bntx_find_brtis(buf,bo)
+    for suffix,image in _maps(g,code):
+        name = f'CD_{code}_{suffix}'
+        desc = textures[name]
+        if desc['fmt'] >> 8 == 0x20:
+            inject_bc7(g,buf,desc,image)
+        else:
+            g.bntx_inject_img(buf,bo,name,image,quality='-fast')

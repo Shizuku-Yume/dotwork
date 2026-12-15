@@ -5,6 +5,7 @@ import struct
 import numpy as np
 
 import couture_materials as cm
+import hosiery
 
 # Front centre, high point, back, lower edge. Heights are in bind metres.
 # The two sides share the cut vertices, not just sampled colour values.
@@ -41,31 +42,108 @@ def edges(code, xyz):
     u = abs(x)
     # A physical curve across the front avoids pinching the neckline where
     # the depth changes. The back drops to the centre instead of mirroring it.
-    a = np.clip(u/.074, 0, 1)
-    lip = center + (peak-center)*a*(2-a) - .048*np.clip((u-.074)/.052,0,1)**2
-    rear = back + (1.224-back)*np.clip(u/.115,0,1)**1.65
+    # Round the point of the sweetheart and ease out into the underarm.
+    # Narrow scallops belong on the binding, not in the structural edge.
+    radius = .009 if code == '041' else .005
+    a = np.minimum((np.hypot(x,radius)-radius)/(np.hypot(.074,radius)-radius),1.)
+    lip = center + (peak-center)*a*(2-a) - .048*cm._step(u-.103,.058)
+    rear = back + (1.224-back)*cm._step(u-.062,.124)
     front = cm._step(z+.002, .102)
     top = rear + (lip-rear)*front
     if look.accent == 'asymmetric' or code in ('024y','037y','031y'):
         top += .019*np.tanh(x/.061)
-    if code in ('031','031y','041'):
-        top += .004*np.cos(205*x)*front
     curve = np.clip(u/.128,0,1)**1.4
     bottom = low + .025*curve
     if look.neckline == 'harness_corset':
         # Basque point in front, swept-up flanks and a narrow back.
         bottom += .037*curve + .027*(1-front)*(1-curve)
     elif look.neckline == 'keyhole_open':
-        bottom += .026*np.exp(-(x/.039)**2)*front
+        if code == '041':
+            # A shallow inverse arch, continuous into the side of the corset.
+            bottom += .021*np.exp(-(x/.052)**2)*front
+        else:
+            bottom += .026*np.exp(-(x/.039)**2)*front
     elif look.neckline == 'sheer_bodysuit':
         bottom += .016*np.sin(x*22) + .018*(1-front)
-    waist = .928 + .022*curve
+    waist = .988 + .012*curve if hosiery.LOOK[code].top is None else .928 + .022*curve
     return top,bottom,waist
 
 
-def _split(mesh, faces, d):
-    """Clip both halves in one pass. Interpolate weights in joint space."""
+def _interpolate(mesh, a, b, h):
+    """Add edge samples, interpolating influences in joint space."""
     p,n,uv,_,ib,w,t,hand = mesh
+    def interp(values, unit=False):
+        extra = values[a] + (values[b]-values[a])*h
+        if unit:
+            extra /= np.linalg.norm(extra,axis=1,keepdims=True)
+        return np.vstack((values,extra))
+    weights = np.zeros((len(a),256),'f')
+    rows = np.arange(len(a))[:,None]
+    np.add.at(weights,(rows,ib[a]),w[a]*(1-h))
+    np.add.at(weights,(rows,ib[b]),w[b]*h)
+    ids = np.argsort(-weights,axis=1,kind='stable')[:,:4]
+    extra = np.take_along_axis(weights,ids,axis=1)
+    extra /= extra.sum(1,keepdims=True)
+    return (interp(p),interp(n,True),interp(uv),None,np.vstack((ib,ids.astype('u1'))),
+            np.vstack((w,extra)),interp(t,True),np.concatenate((hand,hand[a])))
+
+
+def _refine(code, level):
+    """Bisect donor edges whose chord visibly flattens the pattern.
+
+    Decide per edge, including across UV charts. Split its incident faces
+    together so a refined dart never terminates in a T-junction.
+    """
+    p,faces = level[0],level[3]
+    a = faces.ravel()
+    b = faces[:,[1,2,0]].ravel()
+    mid = (p[a]+p[b])*.5
+    near = np.flatnonzero((abs(mid[:,0])<.14)&(mid[:,1]>1.)&(mid[:,1]<1.35))
+    q = mid[near]
+    divide = np.zeros(len(q),bool)
+    for edge,height in zip(edges(code,p)[:2],edges(code,q)[:2]):
+        chord = (edge[a[near]]+edge[b[near]])*.5
+        divide |= (abs(height-q[:,1])<.035)&(abs(height-chord)>.0007)
+    select = near[divide]
+    # A single very long donor edge can span an entire curved leg opening.
+    # Resolve the facing before lifting it; leave the untouched legs alone.
+    detail = (mid[:,1]>.79)&(mid[:,1]<.957)&(abs(mid[:,0])<.135)
+    if code=='041':
+        # Refine the bow interior only. Leave the boundary and the narrow
+        # central dart to the curvature-based splits above.
+        detail |= (mid[:,1]>1.105)&(mid[:,1]<1.202)&(abs(mid[:,0])<.052)&(mid[:,2]>.069)
+    selected = np.flatnonzero(detail)
+    length = np.linalg.norm(p[a[selected]]-p[b[selected]],axis=1)
+    select = np.union1d(select,selected[length>.009])
+    if not len(select):
+        return level,faces
+    links = np.sort(np.column_stack((a[select],b[select])))
+    links,index = np.unique(links,axis=0,return_inverse=True)
+    mids = np.full(faces.shape,-1)
+    mids.flat[select] = len(p)+index
+    count = (mids>=0).sum(1)
+    out = [faces[count==0]]
+    for k in (1,2,3):
+        take = count==k
+        # Rotate so AB is divided for one split, and BC, CA for two.
+        m = mids[take]
+        start = m.argmin(1) if k==2 else m.argmax(1)
+        order = (start[:,None]+[0,1,2])%3
+        a,b,c = np.take_along_axis(faces[take],order,axis=1).T
+        x,y,z = np.take_along_axis(m,order,axis=1).T
+        if k==1:
+            pieces = ((a,x,c),(x,b,c))
+        elif k==2:
+            pieces = ((a,b,y),(a,y,z),(z,y,c))
+        else:
+            pieces = ((a,x,z),(x,b,y),(z,y,c),(x,y,z))
+        out.extend(np.column_stack(piece) for piece in pieces)
+    return _interpolate(level,*links.T,.5),np.vstack(out)
+
+
+def _split(mesh, faces, d, field=None):
+    """Clip both halves in one pass, sharing each intersection."""
+    p = mesh[0]
     # Snap near an existing corner rather than producing subpixel slivers.
     d[abs(d)<.00055] = 0
     sdf = d[faces]
@@ -97,32 +175,43 @@ def _split(mesh, faces, d):
             for k in range(2,len(poly)):
                 out.append((poly[0],poly[k-1],poly[k]))
     a,b = np.asarray(list(links)).T
-    h = (d[a]/(d[a]-d[b]))[:,None]
-    def interp(values, unit=False):
-        extra = values[a] + (values[b]-values[a])*h
-        if unit:
-            extra /= np.linalg.norm(extra,axis=1,keepdims=True)
-        return np.vstack((values,extra))
-    weights = np.zeros((len(a),256),'f')
-    rows = np.arange(len(a))[:,None]
-    np.add.at(weights,(rows,ib[a]),w[a]*(1-h))
-    np.add.at(weights,(rows,ib[b]),w[b]*h)
-    ids = np.argsort(-weights,axis=1,kind='stable')[:,:4]
-    extra = np.take_along_axis(weights,ids,axis=1)
-    extra /= extra.sum(1,keepdims=True)
-    mesh = (interp(p),interp(n,True),interp(uv),None,np.vstack((ib,ids.astype('u1'))),
-            np.vstack((w,extra)),interp(t,True),np.concatenate((hand,hand[a])))
+    if field is None:
+        h = (d[a]/(d[a]-d[b]))[:,None]
+    else:
+        # Solve on the donor segment, rather than vertically projecting a
+        # linear approximation (which can turn adjacent slivers inside out).
+        lo,hi = np.zeros_like(a,dtype=p.dtype),np.ones_like(a,dtype=p.dtype)
+        origin,delta = p[a],p[b]-p[a]
+        for _ in range(14):
+            mid = (lo+hi)*.5
+            inside = field(origin+delta*mid[:,None])>0
+            lo = np.where(inside,mid,lo)
+            hi = np.where(inside,hi,mid)
+        h = ((lo+hi)*.5)[:,None]
+    mesh = _interpolate(mesh,a,b,h)
     # Successive clips on a coarse triangle can intersect both sides of a
     # narrow wedge at the same 0.1 mm position. Collapse that cut segment on
     # both panels, never across independent UV charts.
     left,right = (np.asarray(part) for part in parts)
     if segments:
         pairs = np.asarray(segments)
-        points = np.rint(mesh[0][pairs].astype(float)*10000)
-        same = pairs[(points[:,0]==points[:,1]).all(1)]
+        points = mesh[0][pairs]
+        if field is not None:
+            same = pairs[np.linalg.norm(points[:,0]-points[:,1],axis=1)<.00018]
+        else:
+            keys = np.rint(points.astype(float)*10000)
+            same = pairs[(keys[:,0]==keys[:,1]).all(1)]
         if len(same):
-            for panel in (left,right):
-                for src,dst in same:
+            for src,dst in same:
+                if field is not None:
+                    # The short segment may end on a chart boundary. Move
+                    # every copy of that corner without merging their UVs.
+                    twins = np.all(mesh[0]==mesh[0][src],axis=1)
+                    for values in (mesh[0],mesh[4],mesh[5]):
+                        values[twins] = values[dst]
+                    # A following segment may refer to the retired index.
+                    same[same==src] = dst
+                for panel in (left,right):
                     panel[panel==src] = dst
             def live(tri):
                 a,b,c = tri.T
@@ -131,17 +220,83 @@ def _split(mesh, faces, d):
     return mesh,np.vstack((faces[outer],left)),np.vstack((faces[inner],right))
 
 
+def _bind(code, mesh, skin, cloth):
+    """Lift the textile and turn its free edges down to the skin.
+
+    The side wall uses the original cut UVs and weights at both heights.
+    Only the cloth faces move to the raised row; there is no body underneath.
+    """
+    p,n,uv,_,ib,w,t,hand = mesh
+    fabric = np.unique(cloth)
+    # UV seams may put adjacent faces in different vertex fans. Identify
+    # the actual interface by welded edges, not common vertex indices.
+    _,group = np.unique(p,axis=0,return_inverse=True)
+    def boundary(faces):
+        a,b = faces.ravel(),faces[:,[1,2,0]].ravel()
+        u,v = group[a],group[b]
+        return a,b,np.minimum(u,v)*len(p)+np.maximum(u,v)
+    a,b,key = boundary(cloth)
+    shared = np.isin(key,boundary(skin)[2])
+    a,b = a[shared],b[shared]
+    rim = np.unique(np.r_[a,b])
+    raised = np.arange(len(p))
+    raised[rim] = len(p)+np.arange(len(rim))
+    outer = raised[fabric]
+    # A smooth radial field is identical on both sides of a UV split,
+    # even at the centre dart where donor normals point in opposite directions.
+    panel = p[fabric]
+    x,y,z = panel.T
+    lift = np.column_stack((x,np.zeros_like(y),1.5*(z-.01)))
+    lift /= np.linalg.norm(lift,axis=1,keepdims=True)
+    top,bottom,waist = edges(code,panel)
+    inset = np.minimum(abs(y-waist),np.minimum(abs(y-bottom),abs(y-top)))
+    thickness = .0016*cm._step(y-.88,.080) + .0018*cm._step(.006-inset,.012)
+    if code=='041':
+        # Sculpt the knot and both rolled lobes in the same local frame as
+        # the embroidered ribbon. The mirrored chart seam shares this crest.
+        scale = np.clip((top-bottom)/.125,.8,2.4)
+        u = .125*np.arctan2(abs(x)*(11/14),z)/scale
+        v = (y-bottom-.60*(top-bottom))/scale
+        knot = cm._bell(u,.005)*cm._bell(v,.007)
+        fold = cm._bell(u-.014,.008)*cm._bell(v-.002,.009)
+        thickness += .0055*knot+.0042*fold
+    thickness[np.isin(fabric,rim)] = .0034
+    xyz = np.vstack((p,p[rim]))
+    xyz[outer] += lift*thickness[:,None]
+    # Blend the outward face of the turned edge into the bound crest.
+    side = np.cross(p[b]-p[a],xyz[raised[a]]-p[a])
+    normal = np.vstack((n,n[rim]))
+    wall = np.zeros_like(n)
+    np.add.at(wall,group[a],side)
+    np.add.at(wall,group[b],side)
+    wall = wall[group[rim]]
+    wall /= np.maximum(np.linalg.norm(wall,axis=1,keepdims=True),1e-12)
+    normal[raised[rim]] += .70*wall
+    normal[raised[rim]] /= np.linalg.norm(normal[raised[rim]],axis=1,keepdims=True)
+    def extend(values):
+        return np.concatenate((values,values[rim]))
+    mesh = xyz,normal,extend(uv),None,extend(ib),extend(w),extend(t),extend(hand)
+    return mesh,skin,np.vstack((raised[cloth],np.column_stack((a,b,raised[b])),
+                                np.column_stack((a,raised[b],raised[a]))))
+
+
 def cut(code, level):
     # Arms fall beside the torso in bind pose. Exclude them by a continuous
     # lateral boundary, not by material name, triangle centre or VB capacity.
-    p = level[0]
-    top,_,_ = edges(code,p)
-    side = .128 + .32*np.maximum(1.23-p[:,1],0.) - abs(p[:,0])
-    side[p[:,1]<.98] = np.maximum(side[p[:,1]<.98],.18-abs(p[p[:,1]<.98,0]))
-    mesh,cloth,skin = _split(level, level[3], np.minimum(top-p[:,1],side))
-    mesh, bodice, lower = _split(mesh,cloth,mesh[0][:,1]-edges(code,mesh[0])[1])
-    mesh, waist, lower = _split(mesh,lower,mesh[0][:,1]-edges(code,mesh[0])[2])
-    return mesh,np.vstack((skin,waist)),np.vstack((bodice,lower))
+    def neckline(p):
+        x,y,_ = p.T
+        side = .128 + .32*np.maximum(1.23-y,0.) - abs(x)
+        side[y<.98] = np.maximum(side[y<.98],.18-abs(x[y<.98]))
+        return np.minimum(edges(code,p)[0]-y,side)
+    def hem(p):
+        return p[:,1]-edges(code,p)[1]
+    def waistband(p):
+        return p[:,1]-edges(code,p)[2]
+    mesh,faces = _refine(code,level)
+    mesh,cloth,skin = _split(mesh,faces,neckline(mesh[0]),neckline)
+    mesh,bodice,lower = _split(mesh,cloth,hem(mesh[0]),hem)
+    mesh,waist,lower = _split(mesh,lower,waistband(mesh[0]),waistband)
+    return _bind(code,mesh,np.vstack((skin,waist)),np.vstack((bodice,lower)))
 
 
 def single_shoulder(level):

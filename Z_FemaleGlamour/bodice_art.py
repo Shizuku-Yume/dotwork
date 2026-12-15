@@ -1,4 +1,4 @@
-"""Opaque, position-only embroidery for the V4 cloth panels (+Y up, +Z front).
+"""Opaque, position-only embroidery for the cloth panels (+Y up, +Z front).
 
 All drafting distances below are in mm. The caller owns the cut, including
 which samples belong to the cloth. No atlas, normals or per-tile statistics.
@@ -14,10 +14,10 @@ _DESIGNS = {
     '010':  ('rose',    0, 'pearls', '801035', 'e74769', 'f5cb77', '9b123d'),
     '021':  ('masque',  0, 'piping', '20112f', '672e94', 'd5d5ef', 'd1083a'),
     '021x': ('masque',  1, 'piping', '160e26', '502175', 'c5c4ef', 'ed1642'),
-    '022':  ('crest',   2, 'sprigs', '17131f', '891837', 'daa34a', 'cc2138'),
-    '022e': ('crest',   0, 'piping', '241421', '9b2543', 'eeb956', 'c92340'),
-    '022x': ('crest',   1, 'piping', '191623', '674567', 'd3a14c', '8a42b6'),
-    '022y': ('crest',   2, 'pearls', '241928', 'a75766', 'f6d487', 'be224c'),
+    '022':  ('royal',   2, 'sprigs', '17131f', '891837', 'daa34a', 'cc2138'),
+    '022e': ('royal',   0, 'piping', '241421', '9b2543', 'eeb956', 'c92340'),
+    '022x': ('royal',   1, 'piping', '191623', '674567', 'd3a14c', '8a42b6'),
+    '022y': ('royal',   2, 'pearls', '241928', 'a75766', 'f6d487', 'be224c'),
     '023':  ('fan',     0, 'piping', '8b1026', 'ec4948', 'f6c856', '742339'),
     '023q': ('fan',     2, 'piping', '6f0d27', 'e33352', 'f9cf75', 'c41535'),
     '023y': ('fan',     1, 'piping', '941727', 'f56947', 'eeb857', '4a3265'),
@@ -261,10 +261,9 @@ def _feather(p, ax, ay, bx, by, width):
 
 
 def _bow(p, plumes):
-    x, y, k = np.abs(p.x), p.y, p.cut
     if plumes:
-        _feather(p, 27, 0, 99, 55, 10)
-        _feather(p, 38, -5, 111, 22, 7)
+        return _ribbon(p)
+    x, y, k = np.abs(p.x), p.y, p.cut
     tail = np.minimum(12 - np.abs(x - 8 + .44*y - 5*_ridge(y + 40, 15)),
                       np.minimum(2 - y, y + 55 + 5*k + .6*np.abs(x - 31)))
     p.applique(tail, p.silk, p.ink)
@@ -275,6 +274,65 @@ def _bow(p, plumes):
     p.sew(_leaf(x, y, 8, 0, 48 + 4*k, 11, 7, 2), p.ink, .88)
     p.sew(_leaf(x, y, 8, -5, 44, -4, 2, -2), p.metal)
     p.gem(p.x, y, 11)
+
+
+def _quill(p, tip, rise, bend, width):
+    """Pearl silk: barbs sweep along a bowed rachis, fading at the tip."""
+    t = (p.x - 8) / (tip - 8)
+    bow = 4*t*(1 - t)
+    d = p.y - rise*t - bend*bow
+    vane = width*bow - np.abs(d)
+    barbs = np.cos(52*t - 2.8*np.abs(d) + .27*d)
+    p.sew(np.minimum(vane + .7, tip - p.x), p.ink, .82)
+    p.sew(vane, p.metal, .45 + .16*barbs + .1*np.tanh(d))
+    p.sew(np.minimum(vane, _stroke(d, .50)), _rgb('ddcbd1'), .94)
+
+
+def _ribbon(p):
+    # Small asymmetric spray behind the knot, not two stiff outspread wings.
+    _quill(p, 41, 22, 5.9, 3.2)
+    _quill(p, 45, 7.7, .05, 2.2)
+    x, y = np.abs(p.x), p.y
+    turn = np.tanh(p.x / 4)
+    # Hanging ends twist back towards the centre; recess the short end.
+    drop = -y / (25 - 3*turn)
+    across = x - (4 + 11*drop + 3*np.sin(5*drop) + turn)
+    bias = across - 1.7*np.cos(drop*6)
+    notch = 22*(1 - drop) + .8*np.abs(across) - .28*across
+    tail = np.minimum(3.9 + .8*drop - np.abs(across), np.minimum(-y, notch))
+    p.sew(tail + 1.5, p.ink, .56)
+    body = .72 + .26*_ridge(drop - .78, .27) - .43*_ridge(bias + 1, 1.3)
+    p.sew(tail, p.silk * body[:, None])
+    p.sew(tail, p.metal, .37*_ridge(bias - 1.6, .95)*_ridge(drop - .61, .28))
+    p.sew(_stroke(tail - 1, .48), p.metal, .19)
+
+    # Two turns of the same bias-cut ribbon. The bottom loop peeks out
+    # under the top one. Pinch each at the knot and roll the far edge over.
+    for span, lift, flare in ((23 + 1.3*turn, -4.5, 3.5), (19 - 1.4*turn, 3., 6.4)):
+        t = np.clip(x / span, 0., 1.)
+        centre = lift*t + (1.1 - .7*turn)*np.sin(np.pi*t) - .022*p.x
+        width = 2.6 + flare*t
+        across = (y - centre) / width
+        rolled = np.maximum(0., x - span + 5)
+        loop = 5 - np.hypot(rolled, 5*across)
+        # Returning lining, a deep curved tuck and a soft crossing glint.
+        tuck = across - .17*np.sin(3.8*t) + .035*turn
+        glint = x - .67*span + 1.8*across
+        light = .68 + .57*_ridge(glint, 3.4) - .36*_ridge(tuck, .31)
+        light *= 1 - .83*_ridge(tuck, .22)*_ridge(t - .62, .31)
+        light *= 1 - .37*_ridge(x - 4, 2) - .19*_ridge(loop - 1.2, .7)
+        p.sew(loop + 1.1, p.ink, .53)
+        p.sew(loop, p.silk * light[:, None])
+        p.sew(loop, p.metal, .53*_ridge(glint, 1.9)*_ridge(tuck - .54, .31))
+        p.sew(_stroke(loop - .35, .4), p.metal, .28)
+
+    # A folded satin wrap in place of a large, hard-edged jewel.
+    wrap = p.x + .23*y + .02*y*y
+    knot = 4.6 - np.hypot(wrap, .73*y)
+    p.sew(knot + 1.1, p.ink, .78)
+    p.sew(knot, p.silk * (.67 + .44*_ridge(y - .38*p.x, 3))[:, None])
+    p.sew(knot, p.ink, .54*_ridge(wrap - 2, 1.25))
+    p.sew(knot, p.metal, .64*_ridge(wrap + 1.5, .89)*_ridge(y - 1, 2.9))
 
 
 def _laurel(p):
@@ -300,6 +358,54 @@ def _crest(p):
     p.gem(p.x, y, 14)
 
 
+def _royal(p):
+    """Crowned escutcheon. Work in local distances, not raster steps."""
+    x, y, k = np.abs(p.x), p.y, p.cut
+    # Wind a strand of gold and a paler filament around the same form.
+    ray = y + .37*p.x + 1.5*np.cos(.35*p.x)
+    p.metal *= (.80 + .28*_ridge(ray - 6, 3) + .25*_ridge(ray + 11, 4))[:, None]
+    # A curved shield with a raised double welt and a shaded black field.
+    breadth = 13 + .8*k
+    shoulder = 10 + 3*_ridge(x, 6) - y
+    point = y + 21 - .52*x - .045*x*x
+    lower = point / np.hypot(1., .52 + .09*x)
+    shield = np.minimum(np.minimum(breadth - x, lower), shoulder)
+    p.sew(shield + 2, p.ink)
+    p.sew(shield, p.ink * (1. + .6*_ridge(p.x + 4, 4))[:, None])
+    p.sew(_stroke(shield, 1.12), p.metal)
+    p.sew(_stroke(shield - .52, .40), _rgb('ffe4a3'), .65)
+    p.sew(_stroke(shield - 2.7, .50), p.metal, .82)
+
+    # Curving mantling and paired acanthus tips flank the shield.
+    reach = 35 + 2*k
+    stem = _leaf(x, y, 15, -13, reach, 10, 1.45, -3)
+    p.sew(stem + .9, p.ink)
+    p.sew(stem, p.metal)
+    leaf = _leaf(x, y, 17, -10, 21 + 2*k, 11, 2.7, -2)
+    p.sew(leaf, p.metal)
+    p.sew(_leaf(x, y, 18, -8, 21 + 2*k, 9, .55, -1.5), p.ink, .71)
+    p.sew(_leaf(x, y, 19, -11, reach, -4 - k, 1.7, -1.2), p.metal)
+    p.sew(_leaf(x, y, 16, -16, reach - 6, -12, 1.3, -1.6), p.metal, .72)
+    # Small coronet with a bowed band and individually set finials.
+    band = 15.5 - .014*x*x
+    p.sew(np.minimum(_stroke(y - band, 1.1), 11 - x), p.metal)
+    p.sew(_segment(x, y, 9, 14, 12 + .7*k, 20, .88), p.metal)
+    p.sew(_leaf(x, y, 3, 15, 6, 21 + k, 1.55, -.6), p.metal)
+    p.sew(1.56 - np.hypot(x - 12 - .7*k, y - 20), p.metal)
+    p.sew(_diamond(x, y - 21, 3.1), p.metal)
+    p.sew(_diamond(x, y - 21, 1.4), p.stone)
+    # A fleur-de-lis with two recurved leaves, enamel and a suspended drop.
+    p.sew(_leaf(x, y, 0, -6, 0, 9, 2.25), p.metal)
+    p.sew(_leaf(x, y, 1, -5, 8 + .55*k, 0, 1.8, 3.5), p.metal)
+    p.sew(_leaf(x, y, 0, -5, 5, -10, 1.3, -1), p.metal)
+    p.sew(_diamond(x, y + 9, 2.5), p.metal)
+    stone = _diamond(x, y + 4, 3.)
+    p.sew(stone + 1.2, p.metal)
+    p.sew(stone, p.stone)
+    p.sew(1. - np.hypot(p.x + .7, y + 3.), p.metal, .9)
+    p.sew(_diamond(x, y + 24.5, 1.95), p.metal)
+
+
 def _fan(p):
     x, y, k = np.abs(p.x), p.y, p.cut
     for i in range(4):
@@ -318,6 +424,7 @@ def _plume(p):
 _FRONT = {
     'masque': _masque, 'moon': _moon, 'iris': _iris, 'lace': _lace,
     'bow': lambda p: _bow(p, False), 'ribbon': lambda p: _bow(p, True),
+    'royal': _royal,
     'bud': lambda p: _flower(p, True), 'rose': lambda p: _flower(p, False),
     'laurel': _laurel, 'fan': _fan, 'crest': _crest, 'plume': _plume,
 }
@@ -343,6 +450,12 @@ def _back(p):
 def _sample(design, xyz, top, bottom):
     motif, cut, edging, *colors = design
     ground, silk, metal, stone = map(_rgb, colors)
+    # Local dyes only: the separate skirt chart shares the original swatches.
+    if motif == 'ribbon':
+        silk, metal, stone = map(_rgb, ('ab3756', 'c5aab2', 'b44162'))
+    elif motif == 'royal':
+        ground = .58*ground + .42*_rgb('0a0a13')
+        silk *= .69
     x, y, z = xyz.T
     # Use the common 14:11 drafting ellipse. There is no -pi/+pi jump:
     # the front and back are measured from their own centre seams.
@@ -357,6 +470,16 @@ def _sample(design, xyz, top, bottom):
     waist = _ridge(t - .30, .28)
     inner = 52 + 6*cut - 17*waist + 8*t
     outer = 118 - 6*cut - 22*waist + 18*t*t
+    # Keep the inlaid cords outside the front needlework, even on taller
+    # cloth. The rear yoke retains its original bias.
+    fitted = motif in ('royal', 'ribbon')
+    if fitted:
+        scale = np.clip(height / 125, .80, 2.4)
+        centre = .60 if motif == 'ribbon' else .50
+        # Each successive cut takes 12 mm out of the space between the
+        # two cords. Leave a visible channel for the line of stitches.
+        ease = np.minimum(47*(scale - .8), 48 - 12*cut)*_ridge(t - centre, .46)
+        inner += np.where(front < back, ease, 0.)
     inset = side - inner
     join = side - outer
     rib = side - (outer + 47 + 8*waist)
@@ -375,9 +498,30 @@ def _sample(design, xyz, top, bottom):
     for offset in (0, 13):
         fold = sweep - offset
         rgb *= (1 + .16*_ridge(fold - 1.7, 2.6) - .23*_ridge(fold + 2.1, 3.3))[:, None]
+    # Bias folds taper into a set-in seam. Use physical length for the
+    # stitch pitch, so curved or shallow cuts do not squash the thread.
+    grain = t * height
+    dart = join + 13 + 10*_ridge(t - .26, .33)
+    rgb *= (1 - .21*_ridge(dart, 3)*waist)[:, None]
+    _blend(rgb, metal, .12*_ridge(dart + 6, 5)*waist)
+    stitch = _ridge(join + 7, .83) * _cover(np.cos(1.35*grain + .04*side), .85)
+    _blend(rgb, metal, .46*stitch)
+    if motif == 'ribbon':
+        # Tulle on the bias, eased over the folds. Two unequal yarns,
+        # bent by the drape; ink and reflected light only, no alpha.
+        warp = side + 2.7*np.sin(.12*grain + .05*side) + 3*waist
+        weft = grain + 4*np.sin(.07*side - .03*grain)
+        a = _ridge(np.sin(.29*warp + .19*weft), .27)
+        b = _ridge(np.sin(.31*warp - .17*weft), .24)
+        gauze = _cover(-join, 15) * (.45 + .55*_ridge(inset - 9, 47))
+        _blend(rgb, ground*.27, gauze*(.43*a + .36*b))
+        _blend(rgb, metal, gauze*(.048*a + .088*a*b))
     bone = np.minimum(np.abs(inset), np.abs(join))
     _blend(rgb, ground*.40, _cover(4.6 - bone, 2.6))
-    _blend(rgb, silk, _cover(2.5 - bone))
+    cord = silk
+    if fitted:
+        cord = silk * (.51 + .35*_ridge(bone - 1.3, .8))[:, None]
+    _blend(rgb, cord, _cover(2.5 - bone))
     _blend(rgb, metal, .68*_cover(_stroke(join + 3.4, 1.1)))
     _blend(rgb, silk, .52*_cover(_stroke(rib, 1.6)))
     # Place the secondary threadwork on the curved lower facing, away
@@ -399,13 +543,27 @@ def _sample(design, xyz, top, bottom):
     for arc, paint in ((front, _FRONT[motif]), (back, _back)):
         region = (arc < 126) & (v > -91)
         u = np.copysign(arc[region], x[region])
-        panel = _Needle(rgb[region], u, v[region], cut, ground, silk, metal, stone)
+        local_v = v[region]
+        style = cut
+        if fitted and paint is not _back:
+            # Draft both axes at the same scale. Even an 80 mm cut keeps
+            # both tapes clear; use local height, never a batch statistic.
+            h = height[region]
+            u /= scale[region]
+            local_v = (t[region] - centre)*h / scale[region]
+            if paint is _royal and edging == 'sprigs':
+                style = 3
+        panel = _Needle(rgb[region], u, local_v, style, ground, silk, metal, stone)
         paint(panel)
         rgb[region] = panel.rgb
 
     # Finish both edges last. Padded samples have exactly the colour of
     # the corresponding edge texel, not the untrimmed background satin.
     edge = np.minimum(t, 1 - t) * height
+    if motif == 'ribbon':
+        # Keep the binding a muted rose, not a white/red outline.
+        metal = metal * (.53 + .24*_ridge(edge - 2, .8))[:, None]
+        silk = silk * (.52 + .36*_ridge(edge - 5, 1.4))[:, None]
     _blend(rgb, ground*.44, _cover(11 - edge))
     _blend(rgb, silk, _cover(8 - edge))
     _blend(rgb, metal, _cover(_stroke(edge - 10, 1.2)))

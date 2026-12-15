@@ -36,6 +36,15 @@ def swatch(code, *points):
                      np.full(n, .96, 'f')).astype(int)
 
 
+def panel(code, height, u, v):
+    """Millimetres from the centre seam and the lower edge of a real-size roll."""
+    u, v = [a.ravel() for a in np.broadcast_arrays(u, v)]
+    phi = u / 125.
+    xyz = np.column_stack((.14*np.sin(phi), .96 + v/1000., .11*np.cos(phi)))
+    hi = np.full(len(u), .96 + height/1000., 'f')
+    return art.shade(code, xyz.astype('f'), hi, np.full(len(u), .96, 'f')).astype(int)
+
+
 class BodiceTests(unittest.TestCase):
     def test_only_the_explicit_editions(self):
         self.assertEqual(art.CODES, set(CODES))
@@ -104,7 +113,7 @@ class BodiceTests(unittest.TestCase):
     def test_internal_tile_boundaries(self):
         n = 65539
         args = cloth(np.linspace(-np.pi, np.pi, n), np.arange(n) % 199 / 198)
-        for code in ('021x', '041', '054', '024y'):
+        for code in ('021x', '041', '054', '024y', '022', '022e', '022x', '022y'):
             whole = art.shade(code, *args)
             tiles = [art.shade(code, *(a[i:i+4093] for a in args))
                      for i in range(0, n, 4093)]
@@ -131,6 +140,69 @@ class BodiceTests(unittest.TestCase):
         self.assertLess(fold.max(), 50)
         self.assertGreater(min(feather.min(), second.min()), 140)
 
+    def test_small_satin_loops_shadows_and_offset_plume(self):
+        for h, scale in ((80, .80), (125, 1.), (210, 1.68)):
+            with self.subTest(height=h):
+                u, v = np.array([
+                    (12.5, -2), (12.5, 2.45), (12.5, 5.6), (17, -8),
+                    (26, 1), (-10, -27), (10, -27),
+                    (35, 21.56), (36.66, 6.37), (-35, 21.56),
+                ]).T
+                low, tuck, high, under, field, tail, gap, quill, tip, left = panel(
+                    '041', h, u*scale, .60*h + v*scale)
+                # Two lit lips around a dark fold and a second recessed turn.
+                self.assertGreater(min(low[0], high[0]) - tuck[0], 120)
+                self.assertGreater(under[0] - field[0], 110)
+                self.assertGreater(low[1], 50)  # rose satin, not signal red
+                self.assertLess(field.max(), 50)  # no broad printed wings
+                self.assertGreater(tail[0] - gap[0], 90)
+                self.assertGreater(min(quill.min(), tip.min()), 145)
+                self.assertLess(left.max(), 55)
+
+    def test_tulle_has_two_low_contrast_bias_directions(self):
+        u, v = np.meshgrid(np.arange(65, 81, .25), np.arange(56, 72, .25))
+        field = panel('041', 125, u, v).mean(axis=1).reshape(u.shape)
+        dv, du = np.gradient(field)
+        self.assertLess(field.max(), 65)
+        self.assertGreater(np.mean(du*dv > 1.5), .1)
+        self.assertGreater(np.mean(du*dv < -1.5), .1)
+
+    def test_royal_crown_shield_enamel_and_pendant_clear_both_tapes(self):
+        for code in ('022', '022e', '022x', '022y'):
+            for h, scale in ((80, .80), (125, 1.), (210, 1.68)):
+                with self.subTest(code=code, height=h):
+                    u, v = np.array([(0, 15.5), (0, 3), (0, -4), (6, 7),
+                                     (0, -21), (0, -24.5)]).T
+                    crown, lily, gem, black, point, drop = panel(
+                        code, h, u*scale, .5*h + v*scale)
+                    for gold in (crown, lily, point, drop):
+                        self.assertGreater(gold[1], 100)
+                        self.assertGreater(gold[0] - gold[2], 70)
+                    self.assertLess(black.max(), 25)
+                    self.assertGreater(gem[0] - gem[1], 55)
+                    self.assertEqual(gem[2] > 110, code == '022x')
+
+    def test_royal_thread_is_continuous_at_submillimetre_offsets(self):
+        # Probe the smallest cut in both directions, including sloping
+        # shield edges, leaf tips and the crown, not just a straight seam.
+        u, v = np.meshgrid(np.linspace(-34, 34, 173), np.linspace(17, 63, 137))
+        for code in ('022', '022e', '022x', '022y'):
+            with self.subTest(code=code):
+                before = panel(code, 80, u, v)
+                self.assertGreater(np.count_nonzero(before[:, 1] > 100), 900)
+                for dx, dy in ((.1, 0), (0, .1)):
+                    after = panel(code, 80, u + dx, v + dy)
+                    self.assertLess(np.abs(after - before).max(), 50)
+
+    def test_biased_seams_alternate_thread_and_ground_between_motifs(self):
+        t = np.arange(.38, .64, .01)
+        seam = 118 - 22*np.exp(-((t - .30)/.28)**2) + 18*t*t
+        for code in ('010', '024', '037'):
+            line = panel(code, 125, seam - 7, 125*t)
+            beside = panel(code, 125, seam - 5, 125*t)
+            bright = (line - beside).mean(axis=1) > 35
+            self.assertGreaterEqual(np.count_nonzero(np.diff(bright)), 10)
+
     def test_petals_lace_and_iris_landmarks(self):
         for code in ('054', '054y'):
             velvet, vein = swatch(code, (0, 22), (22, -18))
@@ -150,7 +222,8 @@ class BodiceTests(unittest.TestCase):
         # a substantial residual in both the front field and its framing.
         args = cloth(np.linspace(-1., 1., 127)[None, :], np.linspace(.28, .91, 71)[:, None])
         for a, b in (('021', '021x'), ('024', '024y'), ('031', '031y'),
-                     ('037', '037y'), ('054', '054y')):
+                     ('037', '037y'), ('054', '054y'), ('022', '022e'),
+                     ('022', '022y'), ('022x', '022y')):
             with self.subTest(pair=(a, b)):
                 first, second = (art.shade(c, *args).astype(float) for c in (a, b))
                 basis = np.column_stack((first, np.ones(len(first))))
