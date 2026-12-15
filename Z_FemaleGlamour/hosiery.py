@@ -1,16 +1,154 @@
-"""Extra garment masks in character_default without altering stock masks or body maps."""
+"""Shared optical model for stocking albedo and native skin-mask presets.
+
+AC and native Dress surfaces can store continuous RGB. Chara_Skin compares
+R to 0.5, so the native tattoo is a clean coverage silhouette with a single
+linear-space tint, not a second RGB texture. Never dither a binary material.
+"""
+from __future__ import annotations
+
 import struct
+from typing import NamedTuple
 
 import numpy as np
 from PIL import Image, ImageDraw
 
-import evening
+from couture_materials import ADULT_CODES, LIGHTSKIN_RGB, YOUTH_CODES
 
 
-STYLES = ('Crew', 'Knee', 'Long', 'Plain', 'Diamond', 'Petal', 'Seam', 'Dot', 'Bias', 'Lace',
-          'Violet', 'Feather', 'Knit', 'Stars', 'Floret', 'Chevron',
-          'Sprig', 'Argyle', 'Scallop', 'Ribbon', 'Snow', 'Rib')
-NAMES = {k: 'CMN_Character_Tatto_Z' + k for k in STYLES}
+class Fibre(NamedTuple):
+    tint: tuple[int, int, int]
+    opacity: float
+    lustre: float
+
+
+FIBRES = {
+    'sheer_black_15d': Fibre((24, 21, 29), .44, .060),
+    'sheer_black_20d': Fibre((24, 20, 28), .56, .040),
+    'backseam_black_20d': Fibre((24, 20, 28), .56, .040),
+    'sheer_white_20d': Fibre((246, 243, 245), .36, .026),
+    'sheer_white_25d': Fibre((248, 243, 239), .46, .026),
+    'milk_white_30d': Fibre((251, 247, 242), .59, .023),
+    'sheer_caramel_15d': Fibre((118, 73, 51), .44, .048),
+    'sheer_plum_15d': Fibre((68, 40, 78), .45, .050),
+    'sheer_charcoal_15d': Fibre((49, 46, 55), .46, .048),
+}
+
+
+class Look(NamedTuple):
+    finish: str
+    top: float | None       # painted cuff, independent of structural AC height
+    cuff: tuple[int, int, int] | None = None
+    strap: bool = False
+
+
+_GROUPS = (
+    ('022 022e 022x 022y 034 034y 044 044y 050 050y 097 097y', Look('sheer_black_15d', None)),
+    ('098', Look('sheer_black_20d', None)),
+    ('031 031y', Look('backseam_black_20d', None)),
+    ('021 021x 114 114y', Look('sheer_charcoal_15d', None)),
+    ('054 054y', Look('sheer_plum_15d', None)),
+    ('037 037y 052 052y', Look('sheer_white_20d', None)),
+    ('025y', Look('sheer_white_20d', .72)),
+    ('010 024 024y', Look('sheer_white_25d', .73)),
+    ('027 027y 099 099y', Look('sheer_white_25d', .72)),
+    ('091 091y', Look('milk_white_30d', .72)),
+    ('033 033y', Look('sheer_caramel_15d', .72)),
+    ('113', Look('sheer_caramel_15d', .73)),
+    ('039y', Look('sheer_plum_15d', .73, (60, 36, 76), True)),
+    ('023 023q 023y', Look('sheer_black_20d', .73, (96, 27, 46))),
+    ('049 049y', Look('sheer_black_20d', .73, (122, 27, 46))),
+    ('107 107q 145', Look('sheer_black_20d', .73)),
+    ('036 036y 041 048y 090 090y 093 093y 163', Look('sheer_black_20d', .72)),
+    ('092 092y 100', Look('sheer_black_20d', .72, (38, 29, 44), True)),
+)
+LOOK = {code: look for group, look in _GROUPS for code in group.split()}
+if LOOK.keys() != ADULT_CODES or sum(len(group.split()) for group, _ in _GROUPS) != len(LOOK):
+    raise ValueError('Each adult needs exactly one hosiery finish')
+
+DAY_SOCKS = {
+    '025': ('Crew', 1., (243, 239, 235)),
+    '039': ('Tights', 1., (245, 242, 243)),
+    '048': ('Knee', 1., (34, 34, 41)),
+}
+STYLES = ('Crew', 'Knee', 'Tights', 'Plain', 'Seam', 'Long', 'Long73', 'LongStrap')
+NAMES = {key: 'CMN_Character_Tatto_Z' + key for key in STYLES}
+
+
+def preset(code):
+    if code in YOUTH_CODES:
+        return DAY_SOCKS[code]
+    look = LOOK[code]
+    fibre = FIBRES[look.finish]
+    kind = 'Long' if look.top else 'Seam' if look.finish == 'backseam_black_20d' else 'Plain'
+    return kind, fibre.opacity, fibre.tint
+
+
+def mask_style(code):
+    kind = preset(code)[0]
+    if kind == 'Long':
+        look = LOOK[code]
+        if look.strap:
+            return 'LongStrap'
+        if look.top == .73:
+            return 'Long73'
+    return kind
+
+
+def _smooth(t):
+    t = np.clip(t, 0, 1)
+    return t*t*(3-2*t)
+
+
+def cylindrical(xyz):
+    """Horizontal normals in bind space; front is +Z. Mirror about each leg."""
+    x, y, z = xyz.T
+    cx = np.interp(y, (.06, .32, .52, .75, .93), (.083, .087, .090, .091, .081))
+    cz = np.interp(y, (.06, .32, .45, .52, .72, .93), (-.019, -.039, -.029, -.004, -.012, -.019))
+    dx, dz = abs(x)-cx, z-cz
+    length = np.maximum(np.hypot(dx, dz), 1e-7)
+    return dx/length, dz/length
+
+
+def shade(code, xyz, normals=None):
+    """Evaluate opaque baked albedo on actual leg samples, never on an empty UV."""
+    look = LOOK[code]
+    fibre = FIBRES[look.finish]
+    skin = np.asarray(LIGHTSKIN_RGB[code], dtype='f')
+    xyz = np.asarray(xyz, dtype='f')
+    x, y, _ = xyz.T
+    if normals is None:
+        nx, nz = cylindrical(xyz)
+    else:
+        n = np.asarray(normals, dtype='f')
+        length = np.maximum(np.hypot(n[:, 0], n[:, 2]), 1e-7)
+        nx, nz = n[:, 0] * np.where(x < 0, -1., 1.) / length, n[:, 2]/length
+    grazing = (1-np.clip(np.abs(nz), 0, 1))**1.55
+    # Density increases along a grazing ray, even in a white fibre. Neutral
+    # extinction prevents light dyes from turning the rim into a bright halo.
+    ink = np.asarray(fibre.tint, dtype='f')
+    opacity = fibre.opacity + (1-fibre.opacity)*.30*grazing[:, None]
+    linear = (skin/255)**2.2*(1-opacity) + (ink/255)**2.2*opacity
+    rgb = 255*linear**(1/2.2) * (1-.28*grazing[:, None])
+    gloss = np.exp(-((nx-.265)/.115)**2) * np.maximum(nz, 0)
+    rgb += (255-rgb) * (fibre.lustre*gloss[:, None])
+    if look.finish == 'backseam_black_20d':
+        seam = (nz < 0) * _smooth((.032-abs(nx))/.014)
+        rgb *= 1-.46*seam[:, None]
+    if look.top is not None:
+        distance = y - look.top
+        cuff = np.asarray(look.cuff if look.cuff is not None else fibre.tint, dtype='f')
+        # A single 7 mm facing, feathered at its two edges; no detached bands.
+        facing = _smooth((distance+.008)/.0015)*_smooth(-distance/.001)
+        rgb += (cuff*(.91-.1*grazing[:, None])-rgb)*facing[:, None]
+        pinch = .073*np.exp(-((distance-.0025)/.0037)**2)
+        rgb = np.where((distance >= 0)[:, None], skin*(1-pinch[:, None]), rgb)
+        rgb[distance >= .014] = skin
+        if look.strap:
+            # One straight 2 mm tape, only on the positive-X leg.
+            tape = ((x > 0) & (nz > .5) & (distance >= -.003) & (y < .895))
+            mix = tape * _smooth((.024-abs(nx-.44))/.010)
+            rgb += (cuff-rgb)*mix[:, None]
+    return np.clip(np.rint(rgb), 0, 255).astype('u1')
 
 
 def extend_archive(g, src):
@@ -22,7 +160,7 @@ def extend_archive(g, src):
     """
     textures = g.bntx_find_brtis(src)
     template = textures['CMN_Character_Tatto_GirlTightsLeg']
-    names_to_add = [*NAMES.values(), *(name for name, _ in evening.WAISTS.values())]
+    names_to_add = list(NAMES.values())
     count, extra = len(textures), len(names_to_add)
     arr, pixels, dic = struct.unpack_from('<3Q', src, 0x28)
     st = struct.unpack_from('<H', src, 0x16)[0]
@@ -116,94 +254,40 @@ def extend_archive(g, src):
 
 
 def masks(g, original):
-    """Separate the hip, leg and foot islands from the stock All torso mask."""
+    """Four connected UV islands, not a rectangular fill over body and hands."""
     stock = g.bntx_decode_img(original, 'CMN_Character_Tatto_GirlTightsAll', mip=1).getchannel('R')
+    if stock.size != (1024, 1024):
+        raise ValueError(f'Unexpected stock tattoo UV size: {stock.size}')
     islands = stock.point(lambda value: 255 if value >= 128 else 0)
-    # Isolate both legs and sole islands; exclude the palm and torso clusters.
-    for x,y in [(148,470), (436,470), (147,824), (447,824)]:
-        assert islands.getpixel((x,y)) in (255, 127)
-        ImageDraw.floodfill(islands, (x,y), 127)
-    v,u = np.ogrid[:1024,:1024]
+    for seed in ((148, 470), (436, 470), (147, 824), (447, 824)):
+        if islands.getpixel(seed) not in (255, 127):
+            raise ValueError(f'Missing leg or sole island at {seed}')
+        ImageDraw.floodfill(islands, seed, 127)
+    v, u = np.ogrid[:1024, :1024]
     legs = (np.asarray(islands) == 127) & (u < 588) & (v < 935)
-    # Only the lower hip portion of the right-hand island belongs to the
-    # waistband. Don't touch the torso, neck, hands or nails.
     waist = (np.asarray(stock) >= 128) & (u >= 550) & (v >= 539) & (v <= 638)
-    phase = np.pi * (u-5) / 24
-    petals = np.cos(phase) + np.cos((v-463)*np.pi/22)
-    holes = (np.abs(petals) > 1.62) & (v < 708)
-    x = np.abs((u+12) % 44 - 22)
-    y = np.abs((v+14) % 60 - 30)
-    diamonds = (np.abs(x/22 + y/30 - 1) < .135) & (v < 709)
-    # Mirrored rear centreline, sampled at ankle, calf, knee and thigh on CD_033.
+    # CD_033 measured rear centre in the two mirrored leg islands.
     rear = np.interp(v, [383,408,436,465,494,523,550,579,606,644,677,703,725],
                      [84,88,94,101,108,113,116,118,122,130,137,141,139])
-    seam = (np.abs(np.minimum(u,594-u)-rear) < 2.0) & (v < 727)
-    dots = ((u + 11*((v//24)%2))%22-11)**2 + (v%24-12)**2 < 11
-    bias = (np.minimum(u,594-u) + v*.68) % 40
-    lace_top = 419 + 6*np.cos(phase)
-    openwork = (np.cos(phase*2) * np.cos((v-lace_top)*.42) < -.20) & (v < lace_top+44)
-    # Mirror the design on the two leg UVs, keeping pattern cuts off the sole.
-    across = np.minimum(u,594-u)
-    dx = ((across + 24*((v//52)%2)) % 48) - 24
-    dy = (v % 52) - 26
-    flower = np.hypot(dx,dy) < 8 + 3.2*np.cos(5*np.arctan2(dy,dx))
-    star = (np.abs(dx)**.55 + np.abs(dy)**.55 < 4.0)
-    chevron = ((v + .68*np.abs(across%50 - 25))%31 < 4)
-    plume = (np.abs(across - rear - 19*np.sin(v*.051)) < 3) | ((np.abs(across-rear)<18) & chevron)
-    cables = (np.abs(np.sin(across*.21) - .82*np.sin(v*.16)) < .23)
-    violets = (np.abs(across - 173) < 54) & flower
-    vine = 170 + 15*np.sin(v*.045)
-    node = (v % 30) - 15
-    side = 1 - 2*((v//30) % 2)
-    lx = across - (170 + 15*np.sin((v-node)*.045) + side*11)
-    leaf = (np.abs(side*lx*.87 - node*.5)/13 + np.abs(lx*.5 + side*node*.87)/7) < 1
-    sprig = (np.abs(across - vine) < 3) | leaf
-    harl = np.abs((across+14) % 56 - 28)/28 + np.abs((v+18) % 72 - 36)/36
-    hem = 548 + 8*np.cos(phase*2)
-    eyelets = (((u+7) % 24 - 12)**2 + (v-578)**2 < 20) | (((u+19) % 24 - 12)**2 + (v-601)**2 < 20)
-    bx = np.abs((across + 20*((v//44)%2)) % 40 - 20)
-    by = (v % 44) - 22
-    bow = ((bx < 4) & (np.abs(by) < 4)) | ((bx >= 4) & (bx < 14) & (np.abs(by) < (bx-4)*.75))
-    fx = ((across + 28*((v//56)%2)) % 56) - 28
-    fy = (v % 56) - 28
-    flake = np.hypot(fx,fy) < 3.5 + 10*np.abs(np.cos(3*np.arctan2(fy,fx)))
-    ribs = ((across + 2*np.sin(v*.09)) % 12) < 4
+    seam = (abs(np.minimum(u, 594-u) - rear) <= 1.3) & (v >= 383) & (v < 727)
+    full = (legs & (v >= 279)) | waist
+    tape = legs & (v >= 309) & (v <= 431) & (abs(u - (190 + .075*(v-309))) < 1.1)
     patterns = {
-        'Crew': v >= 634 + 3*np.cos(phase*2),
-        'Knee': v >= 541 + 4*np.cos(phase),
-        'Long': v >= 430 + 5*np.cos(phase),
-        'Plain': v >= 279,
-        'Diamond': (v >= 279) & ~diamonds,
-        'Petal': (v >= 438 + 6*np.cos(phase)) & ~holes,
-        'Seam': (v >= 279) & ~seam,
-        'Dot': (v >= 279) & ~(dots & (v < 716)),
-        'Bias': (v >= 279) & ~(((bias < 3.5) | ((bias > 8) & (bias < 10))) & (v < 708)),
-        'Lace': (v >= lace_top) & ~openwork,
-        'Violet': (v >= 406+7*np.sin(phase)) & ~(violets & (v < 713)),
-        'Feather': (v >= 279) & ~(plume & (v < 718)),
-        'Knit': (v >= 530+6*np.cos(phase)) & ~(cables & (v < 714)),
-        'Stars': (v >= 279) & ~(star & (v < 715)),
-        'Floret': (v >= 428+6*np.cos(phase)) & ~(flower & (v < 711)),
-        'Chevron': (v >= 279) & ~(chevron & (v < 710)),
-        'Sprig': (v >= 279) & ~(sprig & (v < 712)),
-        'Argyle': (v >= 279) & ~((harl < .62) & (v < 710)),
-        'Scallop': (v >= hem) & ~(eyelets & (v < 640)),
-        'Ribbon': (v >= 279) & ~(bow & (v < 714)),
-        'Snow': (v >= 279) & ~(flake & (v < 711)),
-        'Rib': (v >= 545 + 3*np.cos(phase)) & ~(ribs & (v < 716)),
+        'Crew': legs & (v >= 600),
+        'Knee': legs & (v >= 503),
+        'Tights': full,
+        'Plain': full,
+        'Seam': full & ~seam,
+        'Long': legs & (v >= 430),
+        'Long73': legs & (v >= 425),
+        'LongStrap': (legs & (v >= 430)) | tape,
     }
-    for key, area in patterns.items():
-        bitmap = legs & area
-        if key in ('Plain', 'Diamond', 'Seam', 'Dot', 'Bias', 'Feather', 'Stars', 'Chevron',
-                   'Sprig', 'Argyle', 'Ribbon', 'Snow'):
-            bitmap |= waist
-        yield NAMES[key], Image.fromarray(bitmap.astype(np.uint8)*255).convert('RGBA')
+    for kind, area in patterns.items():
+        yield NAMES[kind], Image.fromarray(area.astype('u1')*255).convert('RGBA')
 
 
 def write_masks(g, original):
     output = extend_archive(g, original)
     for name, image in masks(g, original):
-        g.bntx_inject_img(output, 0, name, image, quality='-fast', binary_mip=True)
-    for name, image in evening.waist_masks():
         g.bntx_inject_img(output, 0, name, image, quality='-fast', binary_mip=True)
     return output

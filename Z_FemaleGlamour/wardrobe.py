@@ -1,6 +1,8 @@
-"""Tailor dedicated CD outfits in bind space. Never edit a shared class body."""
-from compression import zstd
-from functools import cache
+"""Tailor only the audited personal models, in their original bind space."""
+from __future__ import annotations
+
+from collections import defaultdict
+from functools import cache, partial
 import os
 from pathlib import Path
 import struct
@@ -9,91 +11,97 @@ import subprocess
 import numpy as np
 from PIL import Image
 
+import couture_materials
 import daywear
-import formalwear
-import nocturne
+import hosiery
+import light_outerwear
 import short_cuts
 import stockings
 
-CODES = set(daywear.CODES) | set(formalwear.CODES)
-# Lowest original panel, new hem, radial contraction of the train.
-HEMS = {
-    '010': (.01,.816,.31), '022': (.54,.777,.02), '022x': (.54,.777,.02),
-    '022e': (.54,.777,.02), '022y': (.08,.682,.23), '023': (.35,.827,.22),
-    '023q': (.35,.827,.22), '023y': (.14,.59,.20), '025y': (.16,.788,.09),
-    '027': (.71,.79,0), '031': (.10,.765,-.31), '031y': (.02,.72,-.38),
-    '033y': (.14,.835,.14), '034': (.16,.745,.06), '037': (.03,.732,.24),
-    '044y': (.23,.69,.13), '048y': (.24,.806,.14), '049': (.24,.815,.15),
-    '049y': (.33,.837,.13), '050': (.26,.804,.18), '050y': (.01,.796,.28),
-    '052': (.25,.82,.08), '052y': (.02,.810,.22), '090y': (.36,.735,.14),
-    '091': (.10,.778,.21), '091y': (.04,.804,.23), '093y': (.43,.831,.06),
-    '097': (.64,.78,0), '099': (.70,.778,0), '113': (.04,.80,.31),
-    '114': (.62,.766,0), '145': (.21,.815,.13),
-}
-
-# Side rise, diagonal bias and waist pivot. Paired pleats and their shadows
-# use exactly the same continuous curve at every viewing distance.
-SCALLOPS = {
-    '010': (.064, .014,1.08), '048y': (.064,-.028,.99), '025y': (.064,.018,1.055),
-    '049': (.064,-.032,.99), '050': (.020,.02015,1.015), '050y': (.064,-.029,.99),
-    '052y': (.064,-.016,1.1), '091': (.064,-.014,.99), '091y': (.05,.027,.99),
-    '113': (.05,.024,.99), '145': (.064,-.042,1.035), '052': (.064,-.019,.99),
-    '093y': (.064,.020,.99), '049y': (.064,.012,1.035), '023': (.04,-.035,.99),
-    '023q': (.064,-.035,1.08), '033y': (.064,.026,.99),
-}
+CODES = couture_materials.ADULT_CODES | couture_materials.YOUTH_CODES
+HEMS = short_cuts.CUTS
 
 
-def full_length(g, mapping, covers, masks):
-    """Replace incomplete calves under long gowns with one skinned waist-to-foot piece."""
-    donor = zstd.decompress((g.OUT_ROMFS/'Character/CD/031y/CD_031y.bfres.zst').read_bytes())
-    bones, pal, shapes = g.parse_bfres_all_lods(donor)
-    hip = mapping['Jnt_C_Hip']
-    palette = np.full(256, hip, 'i')
-    for i,b in enumerate(pal):
-        palette[i] = mapping.get(bones[b], hip)
-    body = next(s for s in shapes if '_Body__' in s['name'])
-    dress = next(s for s in shapes if '_Dress__' in s['name'])
-    p,n,_,tri,ib,w = g.read_lod_geom(donor,dress)
-    # The two original satin panels close the seam between the thigh islands.
-    # They have their own UV patch above the stocking atlas, away from the foot.
+def _waist(g, donor, dress, palette):
+    """CD_031y has two complementary native panels, not a tubular skirt."""
+    p, n, source_uv, tri, ib, w = g.read_lod_geom(donor, dress)
     panels = []
-    for group in g.find_islands(tri,len(p)):
+    for group in g.find_islands(tri, len(p)):
         v = np.unique(tri[group])
         q = p[v]
-        if .81 < q[:,1].min() < .83 and .96 < q[:,1].max() < .98 and np.ptp(q[:,0]) > .26:
-            panels.extend(group)
-    if not panels:
-        raise ValueError('Missing CD_031y waist panels')
-    v,faces = np.unique(tri[panels].ravel(),return_inverse=True)
-    uv = np.column_stack((.5+p[v,0]*2.6, 1.01-p[v,1]))
-    waist = p[v],n[v],uv,faces.reshape(-1,3),palette[ib[v]].astype('u1'),w[v]
+        if .81 < q[:, 1].min() < .83 and .96 < q[:, 1].max() < .98 and np.ptp(q[:, 0]) > .26:
+            panels.append((q[:, 2].mean(), group))
+    if len(panels) != 2 or not min(z for z, _ in panels) < 0 < max(z for z, _ in panels):
+        raise ValueError('Missing front or rear CD_031y waist panel')
+    # Keep separate charts for front/back so asymmetric facing details do
+    # not alias. The upper 20% of the stocking atlas belongs to these charts.
+    result, original = [], []
+    for centre, (_, group) in zip((.25, .75), sorted(panels)):
+        v, faces = np.unique(tri[group].ravel(), return_inverse=True)
+        uv = np.column_stack((centre+p[v, 0]*1.48, 1.008-p[v, 1]))
+        joints = stockings.retarget(ib[v], w[v], palette)
+        result.append((p[v], n[v], uv, faces.reshape(-1, 3), joints, w[v]))
+        original.append(source_uv[v])
+    return _join(*result), np.vstack(original)
+
+
+def _join(first, second):
+    return tuple(np.vstack((a, b+len(first[0]) if i == 3 else b))
+                 for i, (a, b) in enumerate(zip(first, second)))
+
+
+def full_length(g, mapping, covers):
+    """Build five skinned detail levels with the same closed waist and UV layout."""
+    from compression import zstd
+
+    donor = zstd.decompress((g.OUT_ROMFS/'Character/CD/031y/CD_031y.bfres.zst').read_bytes())
+    bones, pal, shapes = g.parse_bfres_all_lods(donor)
+    palette = stockings.carrier_palette(bones, pal, mapping)
+    body = next(s for s in shapes if '_Body__' in s['name'])
+    dress = next(s for s in shapes if '_Dress__' in s['name'])
+    waist, source_uv = _waist(g, donor, dress, palette)
+    chart = np.full((1024, 1024, 5), np.nan, 'f')
+    _project(np.column_stack((waist[0], source_uv)), waist[2], waist[3], (1024, 1024), chart)
+    # Feed the donor's actual lining albedo into Track B, not the skin tint.
+    image = g.bntx_decode_img(donor, 'CD_031y_BC', donor.index(b'BNTX'))
+    mask = np.isfinite(chart[..., 1])
+    samples = np.mod(chart[..., 3:][mask], 1.)
+    u, v = (samples*np.array(image.size)).astype('i').T
+    lining = (mask, chart[..., :3][mask], np.asarray(image)[v, u, :3])
 
     @cache
-    def geometry(top,bottom):
-        result = []
-        for j in range(4):
-            leg = stockings.clipped(g,donor,body,palette,j,None,top,bottom)
-            result.append(tuple(np.vstack((a,b+len(leg[0]) if i==3 else b))
-                                for i,(a,b) in enumerate(zip(leg,waist))))
-        return result
+    def geometry(top, bottom, profile):
+        legs = []
+        for level in range(5):
+            leg = stockings.clipped(g, donor, body, palette, level, profile, top, bottom)
+            leg[2][:, 1] = .21 + .78*leg[2][:, 1]
+            legs.append(leg)
+        return legs
 
     @cache
-    def atlas(top):
-        # All boot heights use the same UVs above the knee. Project from the
-        # highest detail donor once, including the two separate waist islands.
-        pos,_,uv,faces,_,_ = geometry(top,0)[0]
-        positions = np.zeros((1024,1024,3),'f')
-        _project(pos,uv,faces[pos[faces,1].max(1)>.49],(1024,1024),positions)
-        return positions
+    def atlas(top, profile):
+        # The highest detail includes the whole foot; short boots must not
+        # dictate the source texels for a taller boot's lower mip levels.
+        return stockings.leg_atlas(geometry(top, 0., profile)[0])
 
-    def build(code):
-        models,top,pattern,base,trim = stockings.STYLES[code]
-        bottom = max(0,min(covers['CD_'+m] for m in models.split())-.015)
-        mask = masks[g.hosiery.NAMES[pattern]]
-        silk,thread = (np.frombuffer(bytes.fromhex(x),'u1') for x in (base,trim))
-        rgb = np.where(mask[:,:,None]>127,silk,thread)
-        nocturne.stockings(models.split()[0],atlas(top),rgb)
-        return geometry(top,bottom),Image.fromarray(rgb).convert('RGBA')
+    def build(ac, partial=None):
+        if ac not in stockings.LINED:
+            raise KeyError(ac)
+        _, top, _ = stockings.STYLES[ac]
+        if ac in stockings.FULL:
+            bottom = stockings.bottom_for(ac, covers)
+            profile = stockings.ease_for(ac)
+            legs = geometry(top, bottom, profile)
+            projected = atlas(top, profile)
+        else:
+            if partial is None:
+                raise ValueError(f'Missing native AC_{ac} leg geometry')
+            legs = partial
+            for leg in legs:
+                leg[2][:, 1] = .21 + .78*leg[2][:, 1]
+            projected = stockings.leg_atlas(legs[0])
+        lods = [_join(leg, waist) for leg in legs]
+        return lods, stockings.fabric(ac, projected, lining)
     return build
 
 
@@ -151,180 +159,255 @@ def _project(xyz, uv, faces, size, atlas):
         atlas[y[inside],x[inside]] = pa+s[inside,None]*(xyz[b1]-pa)+t[inside,None]*(xyz[c1]-pa)
 
 
-def _paint(g,buf,code,shapes):
-    key = f'CD_{code}_BC'
+def _island(code, full, name, q, joints):
+    if code in couture_materials.YOUTH_CODES:
+        return None
+    if code not in couture_materials.ADULT_CODES:
+        raise KeyError(code)
+    if light_outerwear.remove(code, name, q, joints):
+        return 'remove'
+    if not joints:
+        return None
+    return short_cuts.classify(code, name, q, joints, full)
+
+
+def _hem(q, code):
+    short_cuts.skirt(q, code)
+
+
+def _jacobian(transform, points, code):
+    """Differential for transporting SNORM10 frame vectors, not positions."""
+    cols = []
+    for delta in np.eye(3)*1e-6:
+        left, right = points-delta, points+delta
+        transform(left, code)
+        transform(right, code)
+        cols.append((right-left)/2e-6)
+    jac = np.stack(cols, axis=2)
+    if not np.isfinite(jac).all() or np.any(np.linalg.det(jac) <= 0):
+        raise ValueError(f'Non-positive garment transform for {code}')
+    return jac
+
+
+def _frames(g, buf, source, vb, start, selected, jac):
+    """Transform normals by inverse transpose and tangents by the differential."""
+    for key in ('_n0', '_t0'):
+        if key not in vb['attrs']:
+            continue
+        fmt, offset, _ = vb['attrs'][key]
+        if fmt >> 8 != 0x0e:
+            raise ValueError(f'Unexpected packed {key} format {fmt:#x}')
+        n = int(selected.max()) + 1
+        args = dict(offset=start+offset, strides=(vb['stride'],))
+        original = np.ndarray(n, '<u4', source, **args)
+        dest = np.ndarray(n, '<u4', buf, **args)
+        vectors, hand = g.unpack_snorm10(original[selected])
+        matrix = np.linalg.inv(jac).transpose(0, 2, 1) if key == '_n0' else jac
+        vectors = np.einsum('ijk,ik->ij', matrix, vectors)
+        vectors /= np.maximum(np.linalg.norm(vectors, axis=1, keepdims=True), 1e-12)
+        x, y, z = (np.rint(vectors*511).astype('i').astype('u4') & 1023).T
+        dest[selected] = (hand.astype('u4') << 30) | (z << 20) | (y << 10) | x
+
+
+def _move(g, buf, source, vb, ld, p, vertices, code, transform, remap=None):
+    stride = vb['stride']
+    start = vb['file_off']+ld['first_v']*stride
+    pos = np.ndarray(p.shape, '<f4', buf, start+vb['attrs']['_p0'][1], strides=(stride, 4))
+    original = p[vertices]
+    new = original.copy()
+    transform(new, code)
+    if not np.isfinite(new).all():
+        raise ValueError(f'Non-finite cut for {code}')
+    changed = np.any(new != original, axis=1)
+    if not changed.any():
+        return
+    selected = vertices[changed]
+    pos[selected] = new[changed]
+    if '_n0' in vb['attrs'] or '_t0' in vb['attrs']:
+        jac = _jacobian(transform, original[changed], code)
+        _frames(g, buf, source, vb, start, selected, jac)
+    if remap is not None and '_i0' in vb['attrs']:
+        fmt, offset, _ = vb['attrs']['_i0']
+        shape = (len(p), {2: 1, 9: 2, 11: 4}[fmt >> 8])
+        old = np.ndarray(shape, 'u1', source, start+offset, strides=(stride, 1))
+        ids = np.ndarray(shape, 'u1', buf, start+offset, strides=(stride, 1))
+        ids[selected] = remap[old[selected]]
+
+
+def _tailor(g, buf, code, bones, palette, shapes):
+    if code not in couture_materials.ADULT_CODES:
+        raise KeyError(code)
+    model = 'CD_'+code
+    full = model in stockings.BY_MODEL and stockings.BY_MODEL[model] in stockings.FULL
+    # Multiple FSHPs can reference one vertex buffer. Always read the original
+    # coordinates for decisions and transforms, never a previously raised hem.
+    source = bytes(buf)
+    material_faces = {}
+    arm_slots = np.zeros(256, bool)
+    for i, bone in enumerate(palette[:256]):
+        arm_slots[i] = light_outerwear.arm_joint(bones[bone])
+    coverage = defaultdict(light_outerwear.ArmCoverage)
+    fitted_sleeves = []
+    deletions = []
+    drapes = []
+    for sh in shapes:
+        name, vb = sh['name'], sh['vb']
+        used = set(struct.unpack_from(f"<{sh['bone_cnt']}H", source, sh['bone_ptr']))
+        remap = short_cuts._palette(bones, palette, used)
+        for level, ld in enumerate(sh['lods']):
+            if ld['prim'] != 3 or not ld['idx_cnt']:
+                continue
+            p, _, _, faces, ib, w = g.read_lod_geom(source, sh, level)
+            dominant = ib[np.arange(len(p)), w.argmax(1)]
+            if np.any(ib[w > 0] >= len(palette)):
+                raise ValueError(f'{name} LOD{level}: source palette out of bounds')
+            on_arm = (arm_slots[ib] & (w > 0)).any(1)
+            shadow = 'Shadow' in name
+            layer = (level, shadow)
+            body = name.endswith('__Mat_Body') and not shadow
+            if body:
+                # Real skin underlies both render passes. Retained sleeves
+                # in one pass must not erase their own copy in the other.
+                coverage[layer].add(p, faces)
+                coverage[level, True].add(p, faces)
+            sleeves = []
+            groups = {key: [] for key in ('remove', 'hem', 'facing', 'bridge', 'opening', 'brief', 'hose')}
+            for island in g.find_islands(faces, len(p)):
+                v = np.unique(faces[island])
+                joints = {bones[palette[k]] for k in np.unique(dominant[v])}
+                q = p[v]
+                group = _island(code, full, name, q, joints)
+                parts, cloth = light_outerwear.families(joints)
+                cape = (bool(cloth & {'Mt', 'Mh', 'Ma', 'Ml', 'Mr', 'Cp'})
+                        or any(k.startswith(('Cape', 'Mant')) for k in parts)
+                        or ('Mant' in name and ((q[:, 0].min() < -.05 and q[:, 0].max() > .05)
+                                                or bool(parts & {'Neck', 'Spine2'})
+                                                or bool(cloth & {'Rl', 'Rr'}))))
+                arm = not cape and (on_arm[v].any() or '_Sleeve' in name or '_Trans__Mat_Trans' in name
+                       or (code == '024y' and not cloth.isdisjoint({'Fl','Fr'})))
+                inner = arm and not body and light_outerwear.inner_sleeve(name, q, joints)
+                if group == 'remove' and arm:
+                    span = q[:, 0].min(), q[:, 0].max()
+                    if inner:
+                        fitted_sleeves.append((layer, span, p, faces[island], groups['remove'], island))
+                    else:
+                        sleeves.append((island, *span))
+                elif group is not None:
+                    groups[group].extend(island)
+                elif inner:
+                    coverage[layer].add(p, faces[island])
+                elif full and ('Body' in name or 'Shadow' in name or 'Gradation' in name):
+                    # Coarse shadow LODs may weld the old legs into the torso.
+                    # A face must be wholly below the graft and between the arms.
+                    local = p[faces[island]]
+                    below = ((local[:, :, 1].max(1) < .942) &
+                             (local[:, :, 1].min(1) < .89) &
+                             (abs(local[:, :, 0]).max(1) < .207) &
+                             ~on_arm[faces[island]].any(1))
+                    groups['remove'].extend(np.asarray(island)[below])
+            deletions.append((layer, ld, groups['remove'], sleeves))
+            hem = groups['hem']+groups['facing']
+            if hem and code == '113':
+                drapes.append((vb, ld, p, faces[hem], remap))
+            elif hem:
+                v = np.unique(faces[hem])
+                _move(g, buf, source, vb, ld, p, v, code, _hem, remap)
+            if groups['bridge']:
+                v = np.unique(faces[groups['bridge']])
+                _move(g, buf, source, vb, ld, p, v, code, short_cuts.bridge, remap)
+            opening = groups['opening']+groups['brief']
+            if opening and code in short_cuts._OPENINGS:
+                v = np.unique(faces[opening])
+                _move(g, buf, source, vb, ld, p, v, code, short_cuts.raise_opening)
+            if level == 0 and 'Shadow' not in name:
+                material_faces[id(sh)] = groups
+    if drapes:
+        # All five LODs, the shadow and each layer use the same angular
+        # coefficient so twins on UV seams and adjacent panels stay joined.
+        # Put the fixed plane above every drape triangle. No pleat crosses
+        # the boundary between the projective section and the fixed torso.
+        pivot = max(1.045, max(float(p[f, 1].max()) for _, _, p, f, _ in drapes))
+        lift = min(short_cuts.slit_limit_113(p, f, pivot) for _, _, p, f, _ in drapes)
+        transform = partial(short_cuts.skirt, lift=lift, pivot=pivot)
+        for vb, ld, p, f, remap in drapes:
+            _move(g, buf, source, vb, ld, p, np.unique(f), code, transform, remap)
+    # The body or fitted inner layer can appear *after* the candidate in
+    # the FSHP list. Resolve thin layers together, so two proposed removals
+    # cannot vouch for one another. Only guaranteed survivors support puffs.
+    retained = []
+    for layer, span, p, faces, remove, island in fitted_sleeves:
+        if coverage[layer].covers(*span):
+            remove.extend(island)
+        else:
+            retained.append((layer, p, faces))
+    for layer, p, faces in retained:
+        coverage[layer].add(p, faces)
+    for layer, ld, remove, sleeves in deletions:
+        for island, left, right in sleeves:
+            if coverage[layer].covers(left, right):
+                remove.extend(island)
+        if remove:
+            dtype = (np.uint8, np.uint16, np.uint32)[ld['idx_fmt']]
+            tris = np.frombuffer(buf, dtype, ld['idx_cnt'], ld['idx_off']).reshape(-1, 3)
+            tris[remove] = 0
+    return material_faces
+
+
+def _shade(code, xyz, colors, regions):
+    if code in couture_materials.YOUTH_CODES:
+        return daywear.shade(code, xyz, colors)
+    if code not in couture_materials.ADULT_CODES:
+        raise KeyError(code)
+    skin_rgb = couture_materials.LIGHTSKIN_RGB[code]
+    output = couture_materials.shade_adult(code, xyz, colors, skin_rgb)
+    # Body-albedo extensions and garment lining can occupy the same vertical
+    # range as the outer skirt. Route by mesh/UV provenance, not y alone.
+    lining = ((regions == 1) & (xyz[:, 1] <= .978)) | ((regions == 2) & (xyz[:, 1] >= .824) & (xyz[:, 1] <= .978))
+    if lining.any():
+        output[lining] = couture_materials.shade_brief(code, xyz[lining], colors[lining])
+    hose = (regions == 2) & (xyz[:, 1] < .824)
+    if hose.any():
+        output[hose] = hosiery.shade(code, xyz[hose])
+    return output
+
+
+def _paint(g, buf, code, shapes, material_faces):
+    key = ('DA_' if code == '097y' else 'CD_')+code+'_BC'
     bo = buf.index(b'BNTX')
-    desc = g.bntx_find_brtis(buf,bo)[key]
-    image = g.bntx_decode_img(buf,key,bo)
-    atlas = np.zeros((image.height,image.width,3),'f')
+    desc = g.bntx_find_brtis(buf, bo)[key]
+    image = g.bntx_decode_img(buf, key, bo)
+    atlas = np.zeros((image.height, image.width, 4), 'f')
     for sh in shapes:
         if 'Shadow' in sh['name'] or not sh['name'].endswith('__Mat_Dress'):
             continue
-        p,_,u,f,_,_ = g.read_lod_geom(buf,sh)
-        f = f[(f[:,0]!=f[:,1]) & (p[f,1].max(1)>.21)]
-        if len(f):
-            _project(p,u,f,image.size,atlas)
-    touched = (atlas[:,:,1]>.21)&(atlas[:,:,1]<1.43)&(abs(atlas[:,:,0])<.56)
-    if code in short_cuts.CUTS:
-        # Preserve the existing skirt, ribbons and separate brief texture.
-        touched &= (atlas[:,:,1]>.992)&(atlas[:,:,1]<1.355)&(abs(atlas[:,:,0])<.175)
+        p, _, uv, faces, _, _ = g.read_lod_geom(buf, sh)
+        region = np.zeros(len(p), 'f')
+        if code in couture_materials.ADULT_CODES:
+            groups = material_faces[id(sh)]
+            region[faces[groups['brief']+groups['facing']]] = 1
+            region[faces[groups['hose']]] = 2
+        faces = faces[(faces[:, 0] != faces[:, 1]) & (p[faces, 1].max(1) > .02)]
+        if len(faces):
+            _project(np.column_stack((p, region)), uv, faces, image.size, atlas)
+    touched = ((atlas[:, :, 1] > .02) & (atlas[:, :, 1] < 1.43) & (abs(atlas[:, :, 0]) < .56))
     if not touched.any():
         raise ValueError(f'No dress surface: {code}')
     rgba = np.array(image)
-    shader = daywear if code in daywear.CODES else formalwear
-    rows = image.height if shader is daywear else 128
-    for start in range(0,image.height,rows):
-        sl = slice(start,start+rows)
+    rows = image.height if code in couture_materials.YOUTH_CODES else 128
+    for start in range(0, image.height, rows):
+        sl = slice(start, start+rows)
         use = touched[sl]
         if use.any():
-            rgb = rgba[sl,:,:3]
-            xyz = atlas[sl][use]
-            colors = rgb[use]
-            if code not in short_cuts.CUTS:
-                colors = shader.shade(code,xyz,colors)
-            if code in nocturne.SETS:
-                upper = (xyz[:,1]>.992)&(xyz[:,1]<1.355)&(abs(xyz[:,0])<.175)
-                if upper.any():
-                    colors[upper] = nocturne.bodice(code,xyz[upper],colors[upper])
-            rgb[use] = colors
-    short_cuts.save_panels(g,buf,bo,key,desc,Image.fromarray(rgba),touched)
+            rgb = rgba[sl, :, :3]
+            samples = atlas[sl][use]
+            rgb[use] = _shade(code, samples[:, :3], rgb[use], np.rint(samples[:, 3]))
+    short_cuts.save_panels(g, buf, bo, key, desc, Image.fromarray(rgba), touched)
 
 
-def _island(code, full, name, q, joints):
-    lo,hi = q.min(0),q.max(0)
-    if not joints:
-        return None
-    if 'Body' in name or 'Gradation' in name:
-        return 'remove' if full and hi[1]<.96 and lo[1]<.8 else None
-    parts = {s[6:] for s in joints}
-    cloth = {s.split('__')[1].split('_')[0] for s in parts if '__' in s}
-    # Detached pieces previously held by the mantle or the long train.
-    if code=='052y' and parts=={'Spine2'} and hi[2]<-.15:
-        return 'remove'
-    if code in ('050','050y') and cloth.intersection(('Ql','Qr')):
-        return 'remove'
-    if code in ('023','023q') and 'We' in cloth:
-        return 'remove'
-    if code=='049y' and parts=={'Hip'} and (lo[0]>.143 or hi[0]<-.143):
-        return 'remove'
-    if code=='091' and ('Cp' in cloth or 'Nc' in cloth or
-                        (parts <= {'Arm1Twist','Spine2'} and lo[1]>1.12 and lo[2]>.05 and hi[0]-lo[0]>.085)):
-        return 'remove'
-    if code=='010' and ('Mt' in cloth or parts=={'CapeBack0'}):
-        return 'remove'
-    if code=='039y' and 'Mt' in cloth:
-        return 'remove'
-    if code=='052' and cloth.intersection(('Ma','Ml','Mr')):
-        return 'remove'
-    if code in ('048y','090y') and 'PartsB' in name:
-        return 'remove'  # freestanding side frames, including ShadowModel_PartsB
-    if code=='025y' and cloth.intersection(('Ws','Xs','Ys','Zs')):
-        return 'remove'
-    if code=='031y' and parts <= {'Hip','Leg1','Leg1Twist','Leg2','Knee'} and lo[1]<.2:
-        return 'remove'  # long cord formerly sewn into the train
-    if code in ('031','044y') and parts <= {'Leg1','Leg1Twist'} and .60<lo[1]<.8 and hi[1]<.86:
-        return 'remove'
-    if code in ('039y','098','034','037y','092','099','025y','093y','050y','113'):
-        if parts <= {'Arm1Twist','Clavicle','ShoulderArmor'} and lo[1]>1.245 and hi[1]>1.32:
-            return 'remove'
-    if code=='114' and ('PartsA' in name or 'Mt' in cloth):
-        return 'remove'
-    if code=='145' and 'Ma' in cloth:
-        return 'remove'
-    if code=='033y' and 'Ma' in cloth:
-        return 'remove'
-    if code=='052y' and cloth.intersection(('Ml','Mr')):
-        return 'remove'
-    if code=='025y' and 'Mt' in cloth:
-        return 'remove'
-    if lo[1]>.94 or any(k.startswith(('Hand','Finger','Arm','Elbow')) for k in parts):
-        return None
-    if code=='023y' and 'St' in cloth:
-        return None  # sleeve beads, not the apron
-    if code=='031y' and 'Cl' in cloth:
-        return 'train'
-    panel = any(k.startswith(('Skirt','Apron')) for k in parts) or bool(cloth & {
-        'Sk','Ap','Af','Ab','Us','Me','Bs','Sb','Sc','As','Cl','St','Ql','Qr','Lr','Ll','Rl','Rr'})
-    if full and not panel and (hi[1]<.70 or (lo[1]<.80 and any(k.startswith(('Leg','Knee','Toe','Foot')) for k in parts))):
-        return 'remove'
-    if code not in HEMS or 'PartsB' in name or 'Mant' in name:
-        return None
-    if panel or (full and lo[1]<.81 and parts <= {'Hip','Spine1','Spine2'}):
-        return 'hem'
-    return None
-
-
-def _hem(q,code,train=False):
-    low,new,taper = HEMS[code]
-    x,y,z = q.T
-    # These pleats wrap above the belt at medium and far distances.
-    side,bias,pivot = SCALLOPS.get(code,(0,0,{'037':1.065,'090y':1.05}.get(code,.99)))
-    t = np.maximum(0,(pivot-y)/(pivot-low))
-    # Fold in the long train and keep a little extra fabric at the back.
-    # Fitted ankle skirts need extra clearance at thigh height. The separate
-    # rear train is already wide, so fold that layer in instead.
-    if train:
-        scale = 1-.14*t
-    elif taper<0:
-        scale = 1-taper*np.minimum(1,2.1*t)
-    else:
-        scale = 1-taper*t
-    x *= scale
-    z *= scale
-    if side:
-        arc = .055*z + side*np.minimum(abs(x)/.215,1)**2 + bias*np.clip(x/.18,-1,1)
-    else:
-        arc = .064*z
-    y += t*(new-low+arc)
-
-
-def _tailor(g,buf,code,bones,palette,shapes):
-    full = stockings.BY_MODEL.get('CD_'+code) in stockings.FULL
-    for sh in shapes:
-        name,vb = sh['name'],sh['vb']
-        used = set(struct.unpack_from(f"<{sh['bone_cnt']}H",buf,sh['bone_ptr']))
-        remap = short_cuts._palette(bones,palette,used)
-        index = {bones[b]:i for i,b in enumerate(palette) if b in used}
-        for k,i in index.items():
-            if '__' in k and k[-1].isdigit() and k[-1]!='0':
-                remap[i] = index.get(k[:-1]+'0',remap[i])
-        for j,ld in enumerate(sh['lods']):
-            p,_,_,f,ib,w = g.read_lod_geom(buf,sh,j)
-            dom = ib[np.arange(len(p)),w.argmax(1)]
-            hem,train,remove = [],[],[]
-            for island in g.find_islands(f,len(p)):
-                vs = np.unique(f[island])
-                if len(vs)<3:
-                    continue
-                joints = {bones[palette[k]] for k in np.unique(dom[vs]) if k<len(palette)}
-                group = _island(code,full,name,p[vs],joints)
-                if group=='remove':
-                    remove.extend(island)
-                elif group=='hem':
-                    hem.extend(island)
-                elif group=='train':
-                    train.extend(island)
-            if remove:
-                dtype = (np.uint8,np.uint16,np.uint32)[ld['idx_fmt']]
-                tris = np.frombuffer(buf,dtype,ld['idx_cnt'],ld['idx_off']).reshape(-1,3)
-                tris[remove] = 0
-            if not hem and not train:
-                continue
-            stride = vb['stride']
-            start = vb['file_off']+ld['first_v']*stride
-            pos = np.ndarray(p.shape,'<f4',buf,start+vb['attrs']['_p0'][1],strides=(stride,4))
-            fmt,offset,_ = vb['attrs']['_i0']
-            idx = np.ndarray((len(p),{2:1,9:2,11:4}[fmt>>8]),'u1',buf,start+offset,strides=(stride,1))
-            for group in (hem,train):
-                if group:
-                    v = np.unique(f[group])
-                    q = p[v]
-                    _hem(q,code,group is train)
-                    pos[v] = q
-                    idx[v] = remap[idx[v]]
-
-
-def fit(g,buf,code,bones,palette,shapes):
-    if code in formalwear.CODES:
-        _tailor(g,buf,code,bones,palette,shapes)
-    _paint(g,buf,code,shapes)
+def fit(g, buf, code, bones, palette, shapes):
+    if code not in CODES:
+        raise KeyError(code)
+    regions = {}
+    if code in couture_materials.ADULT_CODES:
+        regions = _tailor(g, buf, code, bones, palette, shapes)
+    _paint(g, buf, code, shapes, regions)

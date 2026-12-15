@@ -28,7 +28,6 @@ import legwear
 import couture_shoes
 import stockings
 import evening
-import short_cuts
 import wardrobe
 
 BASE_ROMFS = Path(os.environ.get('FEFW_BASE_ROMFS', '/home/shizuku/Games/fefw-recomp/nup_dump/base/romfs'))
@@ -48,56 +47,52 @@ ASTC_BLOCKS = {
 # Each row is keyed by the actual AID token, not a transcription of its display name.
 # Default body, unique shoe, optional hosiery and CNzh display name.
 LOOKS = {
-    'AID_セオドラ': ('022x', '910', None, '赛奥朵拉'),
-    'AID_レダ': ('023y', '920', None, '蕾达'),
-    'AID_ダンテ': ('031', '930', ('Diamond', .64, (27,21,31)), '丹提'),
+    'AID_セオドラ': ('022x', '910', hosiery.preset('022x'), '赛奥朵拉'),
+    'AID_レダ': ('023y', '920', hosiery.preset('023y'), '蕾达'),
+    'AID_ダンテ': ('031', '930', hosiery.preset('031'), '丹提'),
     'AID_ノクチュラ': ('090', '942', None, '诺克裘拉'),
     'AID_ウーシュラ': ('034', '914', None, '乌修拉'),
-    'AID_クレオブロス': ('100', '944', ('Bias', .64, (24,20,29)), '克雷欧布洛斯'),
-    'AID_エスメラルダ': ('033', '916', ('Petal', .44, (251,243,234)), '艾丝梅拉尔达'),
-    'AID_ティアラ': ('025', '922', ('Knee', .85, (25,22,31)), '媞雅拉'),
+    'AID_クレオブロス': ('100', '944', hosiery.preset('100'), '克雷欧布洛斯'),
+    'AID_エスメラルダ': ('033', '916', hosiery.preset('033'), '艾丝梅拉尔达'),
+    'AID_ティアラ': ('025', '922', hosiery.preset('025'), '媞雅拉'),
     'AID_ヌディーヌ': ('093', '946', None, '努蒂奴'),
-    'AID_アンナ': ('163', '938', None, '安娜'),
-    'AID_オリンピア': ('050y', '940', ('Violet', .57, (68,47,78)), '奥琳琵娅'),
-    'AID_フィアナ': ('037', '924', ('Sprig', .62, (69,53,87)), '绯亚娜'),
-    'AID_トロイア': ('145', '948', ('Long', .67, (23,19,27)), '特洛伊亚'),
+    'AID_アンナ': ('163', '938', hosiery.preset('163'), '安娜'),
+    'AID_オリンピア': ('050y', '940', None, '奥琳琵娅'),
+    'AID_フィアナ': ('037', '924', hosiery.preset('037'), '绯亚娜'),
+    'AID_トロイア': ('145', '948', None, '特洛伊亚'),
     'AID_ニネ': ('041', '950', None, '妮涅'),
     'AID_タホウニア': ('114', '952', None, '塔霍尼雅'),
-    'AID_アナトリア': ('024', '912', ('Scallop', .87, (240,229,211)), '爱娜特莉亚'),
-    'AID_ソフィア': ('091', '932', ('Plain', .35, (247,242,246)), '索绯雅'),
-    'AID_オルヘル': ('021', '954', ('Feather', .58, (43,60,85)), '欧露赫露'),
+    'AID_アナトリア': ('024', '912', hosiery.preset('024'), '爱娜特莉亚'),
+    'AID_ソフィア': ('091', '932', None, '索绯雅'),
+    'AID_オルヘル': ('021', '954', None, '欧露赫露'),
     'AID_アレキサンドラ': ('099', '956', None, '亚历珊德拉'),
-    'AID_アウロラ': ('010', '958', ('Knit', .76, (245,230,216)), '欧若拉'),
+    'AID_アウロラ': ('010', '958', None, '欧若拉'),
     'AID_ルルディヤー': ('036', '960', None, '露露蒂雅'),
     'AID_ムウ': ('048y', '934', None, '穆'),
     'AID_アスワン': ('113', '962', None, '亚丝望'),
     'AID_カターニャ': ('092', '964', None, '卡塔妮雅'),
     'AID_ジャスミン': ('098', '966', None, '嘉丝敏'),
     'AID_ウルタンド': ('027', '926', None, '乌尔坦德'),
-    'AID_ロレッタ': ('039', '928', ('Long', .67, (23,19,27)), '罗蕾塔'),
-    'AID_リリアン': ('044', '968', None, '莉利安'),
+    'AID_ロレッタ': ('039', '928', hosiery.preset('039'), '罗蕾塔'),
+    'AID_リリアン': ('044', '968', hosiery.preset('044'), '莉利安'),
     'AID_サラン': ('052', '918', None, '沙兰'),
     'AID_コウカ': ('107', '970', None, '红花'),
     'AID_イニオニ': ('097', '972', None, '易尼奥尼'),
-    'AID_ミカエラ': ('049', '974', ('Ribbon', .76, (246,222,214)), '米迦艾拉'),
+    'AID_ミカエラ': ('049', '974', None, '米迦艾拉'),
     'AID_ハルヴィン': ('054', '976', None, '哈尔温'),
 }
 DEFAULTS = {'CD_' + body: aid for aid, (body, _, _, _) in LOOKS.items()}
-ALTERNATE_SOCKS = {
-    'CD_023y': ('Plain', .54, (22,19,26)),
-    'CD_031y': ('Seam', .75, (19,16,23)),
-    'CD_050': ('Dot', .6, (20,18,26)),
-    'CD_091y': ('Knee', .80, (239,232,219)),
-    'CD_021x': ('Stars', .58, (44,48,82)),
-    'CD_048': ('Rib', .79, (228,199,190)),
-    'CD_044y': ('Snow', .61, (58,49,66)),
-}
+# AID defaults are not interchangeable with a different chapter's CD model.
+NATIVE_SOCKS = {'CD_'+code: hosiery.preset(code) for code in wardrobe.CODES
+                if 'CD_'+code not in stockings.BY_MODEL}
 # Personal dress fallback only: never treat these as a source of skin colour.
 BODY_SHOES = {'CD_022': '910', 'CD_022e': '910', 'CD_024y': '936',
               'CD_037y': '912', 'CD_044y': '914', 'CD_036y': '950',
               'CD_092y': '964', 'CD_099y': '956', 'CD_054y': '976',
-              'CD_093y': '948', 'CD_025y': '950', 'CD_034y': '970',
-              'CD_027y': '968', 'CD_049y': '966'}
+              'CD_093y': '948', 'CD_025y': '950', 'CD_034y': '970'}
+# The leg carrier now supplies the missing shins/feet. These two chapter
+# variants can wear the owner's low shoe even without native foot geometry.
+GRAFT_SHOES = {mid: LOOKS[DEFAULTS[mid[:-1]]][1] for mid in ('CD_027y', 'CD_049y')}
 
 # Bulky capes / giant feather sleeves to hide cleanly in-place
 CAPE_SHAPES_TO_HIDE: dict[str, tuple[str, ...]] = {
@@ -1283,7 +1278,9 @@ def patch_female_cd_model(mid: str, hide_capes: tuple[str, ...] = (), strip_shoe
 
     for sh in shapes:
         nm = sh['name']
-        if hide_capes and any(tag in nm for tag in hide_capes):
+        # Audited CD models go through the island-aware wardrobe pass.
+        # A blanket PartsA hide would also strip the early 025 day dress.
+        if hide_capes and code not in wardrobe.CODES and any(tag in nm for tag in hide_capes):
             for ld in sh['lods']:
                 sz = {0: 1, 1: 2, 2: 4}[ld['idx_fmt']]
                 buf[ld['idx_off'] : ld['idx_off'] + ld['idx_cnt'] * sz] = bytes(ld['idx_cnt'] * sz)
@@ -1407,13 +1404,9 @@ def patch_female_cd_model(mid: str, hide_capes: tuple[str, ...] = (), strip_shoe
 
     if strip_shoes:
         pitch_model(buf, bones, m2b, shapes)
-    if mid in evening.DRESSES:
-        evening.dress(sys.modules[__name__], buf, mid)
-    if kind == 'CD' and code in short_cuts.CUTS:
-        short_cuts.fit(sys.modules[__name__], buf, code, bones, m2b, shapes)
-    if kind == 'CD' and (code in wardrobe.CODES or code in short_cuts.CUTS):
+    if kind == 'CD' and code in wardrobe.CODES:
         wardrobe.fit(sys.modules[__name__], buf, code, bones, m2b, shapes)
-    if strip_shoes or killed_total:
+    if strip_shoes or killed_total or (kind == 'CD' and code in wardrobe.CODES):
         out_dir = OUT_ROMFS / 'Character' / kind / code
         out_dir.mkdir(parents=True, exist_ok=True)
         (out_dir / f'{mid}.bfres.zst').write_bytes(zstd.compress(bytes(buf)))
@@ -1681,20 +1674,15 @@ def patch_asset_table(ref_invs: dict[str, np.ndarray]):
         if wearer:
             _, sh_id, tights, _ = LOOKS[wearer]
         sh_id = BODY_SHOES.get(base_m, sh_id)
-        tights = ALTERNATE_SOCKS.get(base_m, tights)
+        if base_m in NATIVE_SOCKS:
+            tights = NATIVE_SOCKS[base_m]
         outfit = read_str_at(ptr_val(rec+8)) or ''
-        if base_m == 'CD_025':
-            if '鞄なし' in outfit:
-                tights = ('Crew', .8, (241,232,215))
-            elif 'ケープ無し' in outfit or '黒魔' in outfit:
-                tights = ('Lace', .64, (26,22,30))
-        if base_m == 'CD_021x' and 'エリザベート' in outfit:
-            tights = ('Floret', .49, (235,229,252))
-        if base_m == 'CD_091' and '白魔' in outfit:
-            tights = ('Chevron', .63, (221,219,237))
-        if base_m == 'CD_031' and '黒魔' in outfit:
-            tights = ('Argyle', .69, (42,35,56))
-        if base_m in legwear.TALL and sh_id not in couture_shoes.TALL_BOOTS:
+        if base_m in GRAFT_SHOES:
+            # Preserve explicit alternate shoes. Do not rewrite *every*
+            # record to a tall boot before taking the shortest cover.
+            if not wearer:
+                sh_id = GRAFT_SHOES[base_m]
+        elif base_m in legwear.TALL and sh_id not in couture_shoes.TALL_BOOTS:
             sh_id = '928'
         elif not has_bare:
             if sh_id not in couture_shoes.BOOT_CODES:
@@ -1712,36 +1700,39 @@ def patch_asset_table(ref_invs: dict[str, np.ndarray]):
         touched_recs.add(rec)
         models_to_strip[base_m] = has_bare
         styles_by_model[base_m].add(sh_id)
+        if base_m in GRAFT_SHOES:
+            # A shared secondary record may be the only explicit CD row.
+            # Its boot must never truncate the default outfit's carrier.
+            styles_by_model[base_m].add(GRAFT_SHOES[base_m])
         model_default_shoe.setdefault(base_m, sh_id)
         if own and DEFAULTS.get(base_m) == own and 'デフォルト衣装' in read_conds(rec):
             primary[own] = sh_id
         set_str_ptr(rec + 0xd8, 'Heels')
         patched_shoes += 1
 
-        skin_rgb = skin_for(rec, own)
+        native = base_m in NATIVE_SOCKS
+        if native or base_m in stockings.BY_MODEL:
+            skin_rgb = hosiery.LIGHTSKIN_RGB[base_m[3:]]
+        else:
+            skin_rgb = skin_for(rec, own)
         cur_tat = read_str_at(ptr_val(rec + 0xc8))
         applied = None
-        if (base_m in evening.WAISTS and not cur_tat and own and '変装' not in outfit
-                and 'シルエット' not in outfit and legwear.uses_make(BASE_ROMFS, base_m)):
-            mask, tint = evening.WAISTS[base_m]
-            set_str_ptr(rec + 0xc8, mask)
-            data[rec+0xd0:rec+0xd4] = bytes((*tint, 255))
-            cur_tat = mask
-        # Never paint over a stock tattoo, costume sock, or a shared body
-        # whose wearer is unknown. Match exposed feet below retained leggings
-        # to the measured colour of their hem rather than to a skin preset.
-        continuation = legwear.CONTINUE.get(base_m)
-        if continuation:
-            tights = ('Crew', 1.0, continuation)
-        if (tights and own and skin_rgb and not cur_tat and '変装' not in outfit and 'シルエット' not in outfit and base_m.startswith('CD_') and
-                (base_m not in legwear.SOCK_MODELS or continuation or base_m in ('CD_024','CD_037','CD_048','CD_044y')) and
-                base_m not in ('CD_351v', 'CD_381b') and legwear.uses_make(BASE_ROMFS, base_m)):
+        # Personal models use their own audited LightSkin colour and clean
+        # preset. Never let an old boot continuation override a structural AC.
+        if not native and base_m not in stockings.BY_MODEL and base_m in legwear.CONTINUE:
+            tights = ('Crew', 1.0, legwear.CONTINUE[base_m])
+        if (tights and own and skin_rgb and not cur_tat and '変装' not in outfit
+                and 'シルエット' not in outfit and base_m.startswith('CD_')
+                and (native or base_m not in legwear.SOCK_MODELS or base_m in legwear.CONTINUE)
+                and base_m not in ('CD_351v', 'CD_381b') and legwear.uses_make(BASE_ROMFS, base_m)):
             kind, opacity, tint = tights
+            if native:
+                kind = hosiery.mask_style(base_m[3:])
             rgba = compute_linear_preblend_rgba(skin_rgb, opacity, tint)
             set_str_ptr(rec + 0xc8, hosiery.NAMES[kind])
             data[rec + 0xd0 : rec + 0xd4] = bytes(rgba)
             patched_tights += 1
-            applied = tights
+            applied = (kind, opacity, tint)
         if skin_rgb and (base_m not in preview or 'デフォルト衣装' in read_conds(rec)):
             preview[base_m] = (skin_rgb, applied)
 
