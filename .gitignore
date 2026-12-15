@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+Z_FemaleGlamour/romfs/
+Z_FemaleGlamour/bin/
+Z_FemaleGlamour/.portraits/
+.venv/
