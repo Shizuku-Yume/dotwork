@@ -51,11 +51,7 @@ def _sample(code, xyz, normal, relief):
     result = np.empty(xyz.shape,np.uint8)
     legs = y < (bottom+waist)*.5
     if legs.any():
-        samples = xyz[legs]
-        if hosiery.LOOK[code].strap:
-            # Continue the last tape row to the actual waist on the leg chart.
-            np.minimum(samples[:,1],.894,out=samples[:,1])
-        result[legs] = hosiery.shade(code,samples,normal[legs])
+        result[legs] = hosiery.shade(code,xyz[legs],normal[legs])
     upper = ~legs
     if upper.any():
         rgb,h = _upper(code,xyz[upper],top[upper],bottom[upper])

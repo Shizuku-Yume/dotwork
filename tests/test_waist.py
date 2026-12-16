@@ -1,0 +1,275 @@
+"""V8 waist acceptance on analytic garment surfaces, without game assets."""
+from collections import Counter
+from itertools import combinations
+from pathlib import Path
+import sys
+import unittest
+
+import numpy as np
+from PIL import Image, ImageDraw
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Z_FemaleGlamour"))
+import waist
+
+
+_REQUIRED = frozenset("""021 022e 023q 024 027 031 033y 034y 037 044y 049y 050
+    052 054y 090 092 093y 097 099 107q 113 114y""".split())
+_BUDGET = [1500, 1160, 780, 450, 180]
+
+
+def carrier(a, v):
+    """Capture real sampler calls and return nonuniform skin weights."""
+    assert a.shape == v.shape and a.ndim == 1
+    p = np.column_stack((.125*np.sin(a), .96+.16*v, .10*np.cos(a)))
+    i = np.broadcast_to(np.array([12, 57, 136, 212], dtype=np.uint8), (len(a), 4))
+    w1 = .3+.09*np.sin(a)
+    w2 = .23+.09*v
+    w3 = .19+.02*np.cos(a)
+    w = np.column_stack((w1, w2, w3, 1-w1-w2-w3)).astype(np.float32)
+    return p, i, w
+
+
+def sewn_surface(a, v):
+    """A tapered, shifted garment surface with eased front and rear seams."""
+    p, i, w = carrier(a, v)
+    p[:, 0] = (.119+.013*v)*np.sin(a) + .003*v
+    p[:, 1] += .006*np.cos(2*a)*v
+    p[:, 2] = (.092+.011*v)*np.cos(a)+.003*np.sin(2*a)
+    return p, i, w
+
+
+def intersections(p, f):
+    """Triangle SAT, with broad phase via AABB; exclude intended shared vertices."""
+    tri = p[f]
+    lower, upper = tri.min(1), tri.max(1)
+    within = (upper[:, None] >= lower).all(2) & (lower[:, None] <= upper).all(2)
+    first, second = np.nonzero(np.triu(within, k=1))
+    neighbor = (f[first, :, None] == f[second, None, :]).any(axis=(1, 2))
+    first, second = first[~neighbor], second[~neighbor]
+    ta, tb = tri[first], tri[second]
+    ea, eb = np.roll(ta, -1, axis=1)-ta, np.roll(tb, -1, axis=1)-tb
+    na, nb = np.cross(ea[:, 0], ea[:, 1]), np.cross(eb[:, 0], eb[:, 1])
+    edge_axes = np.cross(ea[:, :, None], eb[:, None, :]).reshape(-1, 9, 3)
+    # In the coplanar case the edge×edge axes are perpendicular to the plane.
+    axes = np.concatenate((na[:, None], nb[:, None], edge_axes,
+                           np.cross(na[:, None], ea), np.cross(nb[:, None], eb)), axis=1)
+    pa = np.einsum('nki,nvi->nkv', axes, ta-ta[:, :1])
+    pb = np.einsum('nki,nvi->nkv', axes, tb-ta[:, :1])
+    tol = np.linalg.norm(axes, axis=-1)*1e-8
+    separated = ((pa.max(2) < pb.min(2)-tol) | (pb.max(2) < pa.min(2)-tol)).any(1)
+    return list(zip(first[~separated].tolist(), second[~separated].tolist()))
+
+
+def profile(code, level, size=(540, 136)):
+    """Rasterise actual front/side/back cloth in unrolled angle/height, no dye."""
+    p, _, _, f, _, _ = waist.geometry(code, level, carrier)
+    a = np.arctan2(p[:, 0]/.125, p[:, 2]/.10)
+    xy = np.column_stack(((a+np.pi)*(size[0]-1)/(2*np.pi),
+                          (1.10-(p[:, 1]-.96)/.16)*(size[1]-1)/1.20))
+    image = Image.new('1', size)
+    draw = ImageDraw.Draw(image)
+    for face in f:
+        points = xy[face]
+        if np.ptp(points[:, 0]) > (size[0]-1)/2:
+            unwrapped = points.copy()
+            unwrapped[unwrapped[:, 0] < size[0]/2, 0] += size[0]-1
+            draw.polygon(list(map(tuple, unwrapped)), fill=1)
+            unwrapped[:, 0] -= size[0]-1
+            draw.polygon(list(map(tuple, unwrapped)), fill=1)
+        else:
+            draw.polygon(list(map(tuple, points)), fill=1)
+    return np.asarray(image)
+
+
+def normalised_grey(code):
+    grey = np.asarray(waist.chart(code).convert('L'), dtype=float)
+    grey = grey[5:251:2, :256:2]
+    grey -= grey.mean(axis=0, keepdims=True)  # remove flat dye & vertical trim
+    return grey / np.sqrt(np.mean(grey**2))
+
+
+class WaistTests(unittest.TestCase):
+    def test_exact_code_scope(self):
+        self.assertEqual(waist.CODES, _REQUIRED)
+        self.assertIsInstance(waist.CODES, frozenset)
+        self.assertEqual(waist.CODES, set(waist._TEXTILES))
+
+    def test_all_five_levels_are_closed_thin_weighted_cloth(self):
+        caps = [0]*5
+        area = np.inf
+        clearance = np.inf
+        for code in sorted(waist.CODES):
+            for level, budget in enumerate(_BUDGET):
+                with self.subTest(code=code, level=level):
+                    calls = []
+                    def sample(a, v):
+                        self.assertTrue(np.all(abs(a) < 1.16*np.pi))
+                        self.assertTrue(np.all((v >= -.081) & (v <= 1.081)))
+                        s = carrier(a, v)
+                        calls.append((v.copy(), *s))
+                        return s
+                    p, n, uv, f, i, w = waist.geometry(code, level, sample)
+                    self.assertLessEqual(len(f), budget)
+                    caps[level] = max(caps[level], len(f))
+                    self.assertGreaterEqual(len(calls), 2)
+                    self.assertLessEqual(len(calls), 4)
+                    self.assertEqual(i.dtype, np.uint8)
+                    self.assertEqual(p.shape, n.shape)
+                    self.assertEqual(uv.shape, (len(p), 2))
+                    self.assertEqual(i.shape, (len(p),4))
+                    self.assertEqual(w.shape, i.shape)
+                    self.assertTrue(np.all((uv > 0) & (uv < 1)))
+                    self.assertTrue(np.allclose(np.linalg.norm(n, axis=1), 1))
+                    self.assertTrue(np.allclose(w.sum(axis=1), 1))
+                    self.assertGreater(w.min(), .09)
+                    self.assertGreaterEqual(f.min(), 0)
+                    self.assertLess(f.max(), len(p))
+                    self.assertEqual(set(f.ravel()), set(range(len(p))))
+                    self.assertEqual(len({tuple(sorted(x)) for x in f}), len(f))
+                    directed = Counter(zip(f.ravel(), np.roll(f, -1, axis=1).ravel()))
+                    self.assertEqual(set(directed.values()), {1})
+                    self.assertEqual(set(directed), {(b,a) for a,b in directed})
+                    q = p[f]
+                    qn = np.cross(q[:,1]-q[:,0], q[:,2]-q[:,0])
+                    area = min(area, np.linalg.norm(qn, axis=1).min()/2)
+                    self.assertGreater(area, 2e-8)
+
+                    start = 0
+                    spans_lower, spans_upper = [], []
+                    for part, (v, sampled, bones, weights) in enumerate(calls):
+                        m = len(v)
+                        j, k = slice(start,start+m), slice(start+m,start+2*m)
+                        neutral = p[j]-p[k]
+                        thickness = np.linalg.norm(neutral, axis=1)
+                        self.assertTrue(np.all((thickness >= .001) & (thickness <= .0016)))
+                        np.testing.assert_array_equal(i[j], bones)
+                        np.testing.assert_array_equal(i[k], bones)
+                        np.testing.assert_array_equal(w[j], weights)
+                        np.testing.assert_array_equal(w[k], weights)
+                        np.testing.assert_array_equal(uv[j], uv[k])
+                        self.assertTrue(np.all(uv[j,0] > part/4))
+                        self.assertTrue(np.all(uv[j,0] < (part+1)/4))
+                        fpart = (f >= start) & (f < start+2*m)
+                        self.assertTrue(np.all(fpart.all(1) | ~fpart.any(1)))
+                        component = f[fpart.all(1)]-start
+                        self.assertGreater(len(component), 26)
+                        edges = {tuple(sorted((a,b))) for a,b in zip(
+                            component.ravel(), np.roll(component, -1, axis=1).ravel())}
+                        self.assertEqual(2*m-len(edges)+len(component), 2)
+                        triples = p[start:start+2*m][component]
+                        volume = np.einsum('ni,ni->n', triples[:,0],
+                                           np.cross(triples[:,1],triples[:,2])).sum()/6
+                        self.assertGreater(volume, 2e-7)
+                        shell = (f>=start).all(1) & (f<start+m).all(1)
+                        lining = (f>=start+m).all(1) & (f<start+2*m).all(1)
+                        co = q.mean(1)
+                        radial = co*np.array([1/.125**2,0,1/.10**2])
+                        radial /= np.linalg.norm(radial, axis=1, keepdims=True)
+                        phi = (radial*qn).sum(1)/np.linalg.norm(qn,axis=1)
+                        self.assertGreater(phi[shell].min(), .85)
+                        self.assertLess(phi[lining].max(), -.85)
+                        self.assertTrue(np.all((n[j]*neutral).sum(1)>0))
+                        self.assertTrue(np.all((n[k]*neutral).sum(1)<0))
+                        self.assertTrue(np.allclose(p[j][v>1.05],sampled[v>1.05]))
+                        self.assertTrue(np.allclose(p[j][v<-.05],sampled[v<-.05]))
+                        glued_lo = np.count_nonzero(v < -.05) >= 2
+                        glued_hi = np.count_nonzero(v > 1.05) >= 2
+                        self.assertTrue(glued_lo or glued_hi)
+                        spans_lower.append(glued_lo)
+                        spans_upper.append(glued_hi)
+                        start += 2*m
+                    self.assertTrue(any(l and h for l,h in zip(spans_lower, spans_upper)))
+                    for center in (q[:,0]*.25+q[:,1]*.5+q[:,2]*.25, q.mean(1)):
+                        angle = np.arctan2(center[:,0]/.125,center[:,2]/.10)
+                        cyl = np.column_stack((.125*np.sin(angle),.10*np.cos(angle)))
+                        dot = np.sum((center[:,[0,2]]-cyl)*cyl/np.array([.125,.10])**2, axis=1)
+                        clearance = min(clearance, dot.min()*.10)
+                        self.assertGreater(dot.min()*.10, -.006)
+                    self.assertEqual(intersections(p, f), [])
+        print('Five levels: peak triangles', caps,
+              f'; min triangle area {area*1e6:.4f} mm²; deepest sampled chord {clearance*1e3:.3f} mm')
+
+    def test_tapered_surface_has_no_sewn_intersections(self):
+        for code in sorted(waist.CODES):
+            for level in (0, 4):
+                with self.subTest(code=code, level=level):
+                    p, _, _, f, _, _ = waist.geometry(code, level, sewn_surface)
+                    self.assertEqual(intersections(p, f), [])
+
+    def test_open_waists_and_structural_grey_differences(self):
+        codes = sorted(waist.CODES)
+        shapes = {c: profile(c,0) for c in codes}
+        detailed = {c: profile(c,4) for c in codes}
+        for c in codes:
+            for mask in (shapes[c], detailed[c]):
+                rows = mask[13:-13]
+                self.assertLess(rows.mean(1).max(), .57, c)
+                self.assertGreater(rows.mean(), .054, c)
+                self.assertTrue(np.all(rows.any(1)), c)
+        # Different topology even with every pixel the same flat dye. Pick
+        # representatives by their drafted construction, not by palette.
+        diverse = ['021','022e','024','027','031','034y','044y','092','114y']
+        distances = [np.count_nonzero(shapes[a]^shapes[b])/np.count_nonzero(shapes[a]|shapes[b])
+                     for a,b in combinations(diverse,2)]
+        self.assertGreater(min(distances), .38)
+        nearest = min((np.count_nonzero(shapes[a]^shapes[b])/np.count_nonzero(shapes[a]|shapes[b]), a,b)
+                      for a,b in combinations(codes,2))
+        self.assertGreater(nearest[0], .26)
+        lod_gap = max(np.count_nonzero(shapes[c]^detailed[c])/np.count_nonzero(shapes[c]|detailed[c])
+                      for c in codes)
+        self.assertLess(lod_gap, .27)
+        for lo,hi in ((78,110),(430,462)):
+            self.assertFalse(shapes['092'][:,lo:hi].any())
+        print(f'Undyed 9 structure exemplars: min silhouette Jaccard distance {min(distances):.4f};'
+              f' nearest all 22 {nearest}; worst L0/L4 distance {lod_gap:.4f}')
+
+    def test_chart_texels_and_navy_silver_092(self):
+        for code in sorted(waist.CODES):
+            with self.subTest(code=code):
+                im = waist.chart(code)
+                self.assertEqual(im.size, (512, 256))
+                self.assertEqual(im.mode, 'RGBA')
+                pixels = np.asarray(im)
+                p, _, uv, _, _, _ = waist.geometry(code, 4, carrier)
+                rgba = pixels[np.floor(uv[:,1]*256).astype(int),np.floor(uv[:,0]*512).astype(int)]
+                self.assertTrue(np.all(rgba[:,3]==255))
+                self.assertGreater(np.asarray(im.convert('L'))[:,:128].std(), 17)
+                self.assertGreater(len(p), 0)
+        p = np.asarray(waist.chart('092'))[:,:128,:3]
+        base, bright = p[p[:,:,0]<70], p[p[:,:,0]>141]
+        self.assertGreater(len(bright), 650)
+        self.assertGreater((base.astype(float)[:,2]-base[:,0]).mean(), 27)
+        self.assertGreater(bright.min(0)[0], 141)
+        self.assertLess((bright.astype(float)[:,2]-bright[:,0]).mean(), 51)
+        diverse = ['021','022e','024','027','031','034y','044y','092','114y']
+        greys = {c: normalised_grey(c) for c in diverse}
+        # Different designs survive conversion to grey and removal of mean dye.
+        delta = min(np.sqrt(np.mean((greys[a]-greys[b])**2)) for a,b in combinations(diverse,2))
+        self.assertGreater(delta, .23)
+        print(f'Dye-normalised chart RMS min: {delta:.4f}; 092 bright silver texels: {len(bright)}')
+
+    def test_092_front_overlap_is_two_physical_layers(self):
+        for lod in range(5):
+            pieces = []
+            def sample(a,v):
+                pieces.append((a,v))
+                return carrier(a,v)
+            p, _, _, _, _, _ = waist.geometry('092',lod,sample)
+            a0, v0 = pieces[0]
+            a1, v1 = pieces[1]
+            self.assertLess(a0[v0<.0].mean(), -.42)
+            self.assertGreater(a0[v0>1].mean(), .41)
+            self.assertGreater(a1[v1<.20].mean(), .46)
+            self.assertLess(a1[v1>1].mean(), -.44)
+            start = 2*len(a0)
+            top = p[start:start+len(a1)]
+            parent = carrier(a1,v1)[0]
+            relief = np.linalg.norm(top-parent,axis=1)
+            mid = (v1>.36) & (v1<.69) & (abs(a1)<.22)
+            self.assertTrue(mid.any())
+            self.assertGreater(relief[mid].min(), .0041)
+            self.assertTrue(np.allclose(top[v1>1.05],parent[v1>1.05]))
+
+
+if __name__ == '__main__':
+    unittest.main()

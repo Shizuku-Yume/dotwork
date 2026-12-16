@@ -37,8 +37,6 @@ class HosieryTests(unittest.TestCase):
     def test_all_fibres_and_cuffs(self):
         finishes, measured = set(), {}
         self.assertEqual(set(hosiery.LOOK), materials.ADULT_CODES)
-        self.assertEqual({c for c, look in hosiery.LOOK.items() if look.strap},
-                         {'039y', '092', '092y', '100'})
         for c, look in sorted(hosiery.LOOK.items()):
             finishes.add(look.finish)
             sample = swatch(c,limits=(.805,min(.53,look.top-.08) if look.top else .53))
@@ -57,11 +55,6 @@ class HosieryTests(unittest.TestCase):
                 self.assertTrue(np.all(rgb[2] < skin))
                 np.testing.assert_array_equal(rgb[3:], np.tile(skin, (3,1)))
                 self.assertFalse(np.array_equal(rgb[0], rgb[1]))
-            if look.strap:
-                xyz = np.array([[.113,.79,.044], [-.113,.79,.044]])
-                rgb = hosiery.shade(c, xyz, np.array([[.44,0,.898],[-.44,0,.898]]))
-                self.assertFalse(np.array_equal(rgb[0], rgb[1]))
-                np.testing.assert_array_equal(rgb[1], materials.LIGHTSKIN_RGB[c])
         self.assertEqual(finishes, set(hosiery.FIBRES))
         self.assertEqual(len(finishes), 9)
         self.assertEqual({c for c in materials.ADULT_CODES if hosiery.preset(c)[0]=='Seam'},
@@ -127,9 +120,7 @@ class HosieryTests(unittest.TestCase):
         self.assertEqual(masks[hosiery.NAMES['Seam']][465,106], 255)
         self.assertEqual(masks[hosiery.NAMES['Long']][426,148], 0)
         self.assertEqual(masks[hosiery.NAMES['Long73']][426,148], 255)
-        self.assertEqual(masks[hosiery.NAMES['LongStrap']][361,194], 255)
-        self.assertEqual(masks[hosiery.NAMES['LongStrap']][361,400], 0)
-        for kind, base in [('Long',430), ('Long73',425), ('LongStrap',430)]:
+        for kind, base in [('Long',430), ('Long73',425)]:
             mask = masks[hosiery.NAMES[kind]]
             self.assertEqual([int(mask[base, u]) for u in (148,160,434,446)], [255,0,0,255])
             self.assertTrue(np.all(mask[base+3, 140:175] == 255))
@@ -188,7 +179,7 @@ def asset_table_check(g):
               patch.object(g, 'LIGHTSKIN_AT', root/'GameData/AssetTable.bin'),
               patch.object(g, 'model_compatibility_info', side_effect=compatibility),
               patch.object(g.legwear, 'uses_make', return_value=False)):
-            _, covers, _ = g.patch_asset_table({})
+            _, fitted_shoes, _ = g.patch_asset_table({})
             out = (g.OUT_ROMFS/'GameData/AssetTable.bin').read_bytes()
         shoes = []
         for i in range(len(defaults),len(records)):
@@ -200,9 +191,9 @@ def asset_table_check(g):
         expected = [('AC_968','AC_858'), ('AC_926','AC_858'),
                     ('AC_974','AC_834'), ('AC_966','AC_834')]
         print('Synthetic AssetTable readback:', shoes,
-              'cover:', covers['CD_027y'], covers['CD_049y'])
+              'shortest footwear:', fitted_shoes['CD_027y'], fitted_shoes['CD_049y'])
         assert shoes == expected
-        assert covers['CD_027y'] == .134 and covers['CD_049y'] == 0.
+        assert fitted_shoes['CD_027y'] == '926' and fitted_shoes['CD_049y'] == '974'
 
 
 def _label(draw, xy, text, size=18, colour='#1d3635', anchor='la'):

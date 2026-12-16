@@ -18,12 +18,16 @@ import hosiery
 import pattern_cut
 import underlayers
 import veil
+import waist
+import bias
+import waist_fit
 
 
 PANELS = opera.PANELS | garden.PANELS | winds.PANELS | prism.PANELS
 BY_MODEL = {'CD_'+code: str(830+i) for i,code in enumerate(
     ('023q','023y','027','049','049y','090y','092','099','100','113'))}
 _ACCESSORIES = BY_MODEL | skirt_panels.BY_MODEL | veil.BY_MODEL
+_WAISTS = {code: module for module in (waist,bias) for code in module.CODES}
 
 # Inset path, width in mm, ground opacity on top and bottom. Bindings and
 # raised embroidery are denser than the ground and remain solid at the edge.
@@ -118,7 +122,9 @@ def _separate(code, p, normal, cloth, height):
             leg, _ = underlayers._stocking(code, s, leg, waist[lower])
         opening, depth, back = underlayers._pattern(code, abs(s.x), s.y, s.z, waist[lower], tights)
         dist = np.minimum(opening, depth)
-        covered = _step(dist-.001, .003)
+        # Paint the turned edge on the host, so the cut faces meet cloth
+        # rather than exposing skin through a transparent silhouette pass.
+        covered = _step(dist-.006, .004)
         border = _step(.009-dist, .006)
         # A bias-cut satin gusset, a separate lace wing, then a rolled binding.
         inset = width - 1000*abs(s.x) + 15*back + 8*np.cos(52*depth)
@@ -155,7 +161,7 @@ def carrier(g):
     donor = zstd.decompress((g.BASE_ROMFS/'Character/CD/023/CD_023.bfres.zst').read_bytes())
     template, inv = g.build_ac024_foot_carrier_template(donor, full_leg=True)
     tabs, slots = skirt_panels.carrier_tables(g, template, inv)
-    return template, inv, slots, tabs, veil.material(g)
+    return template, inv, slots, tabs, veil.material(g), waist_fit.tables(g,slots)
 
 
 def _join(parts):
@@ -168,36 +174,62 @@ def _join(parts):
     return p,n,uv,np.vstack(faces),i,w
 
 
+def _lining(code, mesh, wall):
+    """Cut the lower overlay to its fabric edge, not a horizontal thigh band."""
+    p,_,_,f,_,_ = mesh
+    f = f[(abs(p[f,0]) < .18).all(1) & ~wall[f].any(1)]
+    upper = f[p[f,1].min(1) > 1.015]
+    lower = f[(p[f,1].max(1) < 1.008) & (p[f,1].max(1) > .766)]
+    tights = hosiery.LOOK[code].top is None
+
+    def margin(q):
+        x,y,z = q.T
+        waist = pattern_cut.edges(code,q)[2]
+        opening,depth,_ = underlayers._pattern(code,abs(x),y,z,waist,tights)
+        return np.minimum(opening,depth)-.004
+
+    v = np.unique(lower)
+    d = np.zeros(len(p),p.dtype)
+    d[v] = margin(p[v])
+    mesh, sewn, _ = pattern_cut._split(mesh,lower,d,margin)
+    return (*mesh[:3],np.vstack((upper,sewn)),*mesh[4:])
+
+
 def write(g, code, buf, chart):
-    template,inv,slots,tabs,material = carrier(g)
+    template,inv,slots,tabs,material,sections = carrier(g)
     key = 'CD_'+code
     panels = PANELS[code]
     # The usable donor charts end at v=.593. Keep their gutters and spend
     # the remaining two quadrants on the skirt and free drapery respectively.
-    atlas = Image.new('RGBA',(1024,1024))
-    atlas.paste(chart.crop((0,0,2048,1280)).resize((1024,512),Image.Resampling.LANCZOS))
+    atlas = Image.new('RGBA',(2048,1024))
+    atlas.paste(chart.crop((0,0,2048,1280)).resize((2048,512),Image.Resampling.LANCZOS))
     skirt = None
     if key in skirt_panels.BY_MODEL:
         skirt,image = skirt_panels.piece(code,tabs,slots)
     elif key in veil.BY_MODEL:
         skirt,image = veil.piece(code,tabs)
     if skirt is not None:
-        atlas.paste(image.resize((512,512),Image.Resampling.LANCZOS),(0,512))
+        atlas.paste(image.resize((1024,512),Image.Resampling.LANCZOS),(0,512))
     art = couture_panels.chart(panels)
-    atlas.paste(art.resize((512,512),Image.Resampling.LANCZOS),(512,512))
+    belt = _WAISTS.get(code)
+    art_height = 304 if belt else 512
+    atlas.paste(art.resize((1024,art_height),Image.Resampling.LANCZOS),(1024,512))
+    if belt:
+        atlas.paste(belt.chart(code).resize((1024,192),Image.Resampling.LANCZOS),(1024,832))
     names,palette,shapes = g.parse_bfres_all_lods(buf)
     dress = next(s for s in shapes if s['name'].endswith('_Dress__Mat_Dress'))
     skin = next(s for s in shapes if s['name'].endswith('_Body__Mat_Body'))
     lods = []
+    shadows = []
     for j in range(5):
-        p,n,uv,f,i,w = g.read_lod_geom(buf,dress,j)
+        mesh = g.read_lod_geom(buf,dress,j)
+        p = mesh[0]
         body = g.read_lod_geom(buf,skin,j)[0]
-        # Exclude the inward-facing return of the opaque binding. The exposed
-        # surface uses the final packed joints, not re-interpolated weights.
+        # Omit the folded side walls. Even fully clear triangles participate
+        # in the accessory depth/outline pass and can mark the bare thighs.
         _,group = np.unique(np.vstack((p,body)),axis=0,return_inverse=True)
         wall = np.isin(group[:len(p)],group[len(p):])
-        torso = (np.abs(p[f,0])<.18).all(1)
-        f = f[torso & (p[f,1].max(1)>.755) & ~wall[f].any(1)]
+        p,n,uv,f,i,w = _lining(code,mesh,wall)
         v,tri = np.unique(f,return_inverse=True)
         pos = p[v].copy()
         radial = pos.copy()
@@ -213,6 +245,17 @@ def write(g, code, buf, chart):
             p0,n0,u0,f0,i0,w0 = skirt[j]
             parts.append((p0,n0,u0*.5+(0.,.5),f0,i0,w0))
         p1,n1,u1,f1,i1,w1 = couture_panels.geometry(panels,j,slots)
-        parts.append((p1,n1,u1*.5+.5,f1,i1,w1))
+        parts.append((p1,n1,u1*(.5,art_height/1024)+.5,f1,i1,w1))
+        if belt:
+            sample = waist_fit.sampler(code,j,sections[j])
+            p2,n2,u2,f2,i2,w2 = belt.geometry(code,j,sample)
+            parts.append((p2,n2,u2*(.5,.1875)+(.5,.8125),f2,i2,w2))
+        # ShadowModel carries no UV. The CD already casts the body silhouette;
+        # copying the fitted shell or lace would cast opaque wedges on the legs.
+        if j >= 3:
+            opaque_skirt = key in skirt_panels.BY_MODEL and code != '041'
+            shadow_parts = parts[1:] if opaque_skirt else parts[1+int(skirt is not None):]
+            shadows.append(_join(shadow_parts))
         lods.append(_join(parts))
-    g.write_skinned_ac_shoe('AC_'+_ACCESSORIES[key],template,inv,lods,atlas,matb=material)
+    g.write_skinned_ac_shoe('AC_'+_ACCESSORIES[key],template,inv,lods,atlas,
+                            matb=material,shadow_lods=shadows)

@@ -56,6 +56,33 @@ class Last:
         self.faces = []
         self.regions = []
 
+    def row(self, points):
+        start = len(self.points)
+        self.points.extend(points)
+        return list(range(start, len(self.points)))
+
+    def face(self, a, b, c, region):
+        self.faces.append((a, b, c))
+        self.regions.append(region)
+
+    def join(self, a, b, region):
+        """Stitch indexed rows; shared ends form triangles, not collapsed quads."""
+        for x, y, z, w in zip(a, b, b[1:], a[1:]):
+            if x != y:
+                self.face(x, y, z, region)
+            if z != w:
+                self.face(x, z, w, region)
+
+    def loop(self, a, b, region, returning=False):
+        # Across close-fitting surfaces the two walls must share a diagonal.
+        # Reversing the walk to come back down reverses the diagonal as well.
+        if returning:
+            for x, y, z, w in zip(a, b, b[1:]+b[:1], a[1:]+a[:1]):
+                self.face(x, y, w, region)
+                self.face(y, z, w, region)
+        else:
+            self.join(a + a[:1], b + b[:1], region)
+
     def grid(self, rows, region, reverse=False):
         grid = np.asarray(rows, np.float32)
         i = len(self.points)
@@ -113,7 +140,7 @@ def _join(parts):
 
 # Longitudinal stations: depth, centre X, half width, sole height,
 # crown height, throat half angle, rim height. The toe closes ahead of the
-# original forefoot cut. A separate band follows the actual opening edge.
+# original forefoot cut. The throat is shared with the lining or the shaft.
 _PROFILE = [
     (-69, 87,  1, 54, 94,  0, 94), (-65, 87, 19, 51, 95, 48, 94),
     (-56, 87, 30, 47, 94, 65, 89), (-42, 87, 36, 42, 92, 75, 79),
@@ -126,6 +153,66 @@ _PROFILE = [
     (157, 80, 15,  6, 26,  0, 26), (174, 79,  6, 10, 20,  0, 20),
     (180, 79,  1, 12, 18,  0, 18),
 ]
+
+
+def _sample(knots, at):
+    """Monotone cubic through the last's landmarks, including flat tangents at extrema."""
+    t, values = knots[:, 0], knots[:, 1:]
+    slope = np.diff(values, axis=0) / np.diff(t)[:, None]
+    a, b = slope[:-1], slope[1:]
+    d = np.zeros_like(values)
+    np.divide(2*a*b, a+b, where=a*b > 0, out=d[1:-1])
+    d[0] = slope[0]
+    at = np.clip(at, t[0], t[-1])
+    i = np.searchsorted(t[1:-1], at)
+    h = (t[i+1] - t[i])[:, None]
+    u = (at - t[i])[:, None] / h
+    return ((1-u)**2 * ((1+2*u)*values[i] + u*h*d[i])
+            + u**2 * ((3-2*u)*values[i+1] - (1-u)*h*d[i+1]))
+
+
+def _cuff(code, angle):
+    if code in TALL_BOOTS:
+        y = 479
+    elif code in MID_BOOTS:
+        y = 365
+    else:
+        y = 194 if code == '926' else 235
+    if code in ('966', '972', '948'):
+        return y + 9*np.cos(3*angle)
+    if code in ('968', '964', '976'):
+        # A smooth side crest; the back seam stays at full height.
+        return y + 16*np.sin(angle)**2 + 3*(1-np.cos(angle))
+    return y + (8 if code in MID_BOOTS else 9)*np.cos(2*angle)
+
+
+def cuff_height(code):
+    """Minimum height of the folded boot opening, in metres before arch lift."""
+    return float(_cuff(code, np.array([0, np.pi/2, np.pi])).min()) / 1000
+
+
+def _profiles(code):
+    # Height, centre x/z and outer radii. The collar follows the terminal
+    # section vertically so that a scallop doesn't also cut into the calf.
+    last = cuff_height(code)*1000 - 7
+    rows = [(88, 86, -8, 39, 61), (104, 86, -14, 38, 53.5), (117, 86, -19, 36, 46)]
+    if code in MID_BOOTS:
+        rows.extend([(150,88,-20,34,40), (216,90,-23,35,42),
+                     (284,92,-25,44,51), (last,94,-29,55,65)])
+    elif code == '926':
+        rows.extend([(144,86,-19,34,43), (last,89,-23,35,46)])
+    elif code in TALL_BOOTS:
+        rows.extend([(149,88,-20,33,41), (190,90,-21,33,40), (235,92,-23,36,42),
+                     (305,93,-24,40,48), (358,94,-27,43,53), (400,95,-36,46,61),
+                     (438,95,-33,47,62), (last,93,-24,49,63)])
+    else:
+        rows.extend([(149,88,-20,33,41), (190,90,-21,33,40), (last,92,-23,36,42)])
+    return np.asarray(rows, float)
+
+
+def shaft_profile(code, y):
+    """Positive-X boot's outer (cx, cz, rx, rz); input and output in pre-lift metres."""
+    return tuple((_sample(_profiles(code), np.asarray(y)*1000) / 1000).T)
 
 
 def _pump(m, code):
@@ -166,92 +253,171 @@ def _pump(m, code):
     # decoration only; even the coarsest LOD closes before the toe joint.
     stations[:,5] = np.minimum(stations[:,5],np.interp(stations[:,0],[18,38,55,68],[82,55,25,0]))
     stations[:,6] = np.maximum(stations[:,6],np.interp(stations[:,0],[0,38,55,68,87,117,180],[0,64,59,54,46,40,18]))
-    if m.level >= 3:
-        stations = np.delete(stations, [3, 5, 11, 13, 15], axis=0)
-    steps = [7, 6, 5, 4, 3][m.level]
-    sole, bed = [], []
-    thickness = 14 if code in ('934','950','958') else (9 if code in ROUND_TOES else 5)
+    thickness = 14 if code in ('934', '950', '958') else (9 if code in ROUND_TOES else 5)
     stations[:, 6] = np.maximum(stations[:, 6], stations[:, 3] + thickness + 2)
-    for z, x, w, base, *_ in stations:
-        sole.append([(x-w*.94, base, z), (x+w*.94, base, z)])
-        bed.append([(x-w*.94, base+thickness, z), (x+w*.94, base+thickness, z)])
-    m.grid(sole, 1, True)
-    m.grid(bed, 3)
-    for sign in (-1, 1):
-        upper, welt, edge = [], [], []
-        for z, x, w, base, crown, angle, rim in stations:
-            welt.append([(x+sign*w*.94, base, z), (x+sign*w, base+thickness, z)])
-            row = []
-            a = math.radians(angle)
-            for t in np.linspace(0, 1, steps+1):
-                theta = math.pi/2 + (a-math.pi/2)*t
-                h = math.cos(theta) / math.cos(a)
-                row.append([x + sign*w*math.sin(theta), base+thickness+(rim-base-thickness)*h, z])
-            upper.append(row)
-            if z <= 87 and code not in BOOT_CODES:
-                lip = np.asarray(row[-1])
-                along = _normalize(np.asarray(row[-2])-lip)
-                offset = np.array([sign*math.sin(a), math.cos(a), 0.0]) * 0.65
-                edge.append([lip+offset+along*2.1, lip+offset])
-        m.grid(welt, 1, sign > 0)
-        m.grid(upper, 0, sign > 0)
-        if code in BOOT_CODES:
-            _shaft(m, [row[-1] for row, station in zip(upper, stations) if station[0] <= 87], sign, code)
-        else:
-            piping = 3 if code in ('920', '916', '922') else 2
-            m.grid(edge, piping, sign > 0)
-            m.grid(edge, piping, sign < 0)
-    # Short caps close the last millimetre at the toe and the back seam.
-    for index in (0, -1):
-        z, x, w, base, _, _, rim = stations[index]
-        m.grid([sole[index], [(x-w, rim, z), (x+w, rim, z)]], 0, index == -1)
 
+    # The opening actually ends at z=68. Beyond it, both halves of the vamp
+    # share a single crown vertex. Keep the heel socket shoulders at every LOD.
+    count = (22, 18, 12, 8, 6)[m.level]
+    neck = np.linspace(0, 9, count+1)
+    for k in (1, 4):
+        neck[np.argmin(abs(neck-k))] = k
+    toe = np.linspace(9, 18, (24, 19, 13, 8, 6)[m.level])[1:]
+    stations = _sample(np.column_stack((np.arange(len(stations)), stations)), np.r_[neck, toe])
+    steps = (10, 8, 6, 4, 3)[m.level]
+    cross, seat = [], []
+    for z, x, w, base, _, angle, rim in stations:
+        # Walk the entire section clockwise, lip to lip, including the welt.
+        a = math.radians(angle)
+        theta = np.linspace(a, math.pi/2, steps+1)
+        dx = w*np.sin(theta)
+        y = base+thickness + (rim-base-thickness)*np.cos(theta)/math.cos(a)
+        right = list(zip(x+dx, y, [z]*len(y)))
+        left = list(zip(x-dx[::-1], y[::-1], [z]*len(y)))
+        sole = [(x+w*.94, base, z), (x-w*.94, base, z)]
+        row = m.row(right + sole + (left if angle else left[:-1]))
+        if not angle:
+            row.append(row[0])
+        cross.append(row)
+        if -65 <= z <= -22:
+            seat.append(row[steps+1:steps+3])
 
-def _shaft(m, opening, sign, code):
-    # Continue the shoe upper into the shaft with no separate cuff or band.
-    angle = np.linspace(0, math.pi, len(opening))
-    profiles = [(99, 86, -7, 39, 60), (117, 86, -16, 36, 43)]
-    if code in MID_BOOTS:
-        # CD_037 has no body surface behind its segmented shin wraps.
-        profiles.extend([(150,88,-20,34,40), (216,90,-23,34,41),
-                         (284,92,-24,39,47), (365,94,-29,46,56)])
-    elif code == '926':
-        profiles.extend([(144, 86, -19, 34, 43), (194, 89, -23, 35, 46)])
+    for j, (a, b) in enumerate(zip(cross, cross[1:])):
+        m.join(a[:steps+1], b[:steps+1], 0)
+        m.join(a[steps:steps+2], b[steps:steps+2], 1)
+        if not -65 <= stations[j, 0] < -22:
+            m.join(a[steps+1:steps+3], b[steps+1:steps+3], 1)
+        m.join(a[steps+2:steps+4], b[steps+2:steps+4], 1)
+        m.join(a[steps+3:], b[steps+3:], 0)
+    m.seat = [r for r, l in seat] + [l for r, l in reversed(seat)]
+
+    # Close the exact curved section, not a rectangle intersecting its sides.
+    for j in (0, -1):
+        z, x, _, base, _, _, rim = stations[j]
+        centre, = m.row([(x, (base+rim)/2, z)])
+        cap = cross[j] if j == 0 else cross[j][::-1]
+        for a, b in zip(cap, cap[1:]):
+            m.face(centre, a, b, 0)
+
+    opening = [r[0] for r in cross[:count+1]] + [r[-1] for r in cross[count-1:0:-1]]
+    x, y, z = np.asarray(m.points)[opening].T
+    axis = np.interp(z, stations[:, 0], stations[:, 1])
+    if code in BOOT_CODES:
+        edge = _shaft(m, opening, code)
+        material = 3
     else:
-        profiles.extend([(149, 88, -20, 33, 41), (190, 90, -21, 33, 40), (235, 92, -23, 36, 42)])
-    if code in TALL_BOOTS:
-        profiles.extend([(305,93,-24,40,48), (358,94,-27,43,53), (400,95,-36,46,61),
-                         (438,95,-33,47,62), (479,93,-24,49,63)])
-        if m.level >= 3:
-            # Preserve the ankle, calf and knee landmarks at shadow distance.
-            profiles = [profiles[i] for i in (0, 1, 3, 5, 7, 9)]
-    rows = [opening]
-    for j, (y, x, z, rx, rz) in enumerate(profiles):
-        row = []
-        for a in angle:
-            height = y + (11*math.cos(a) if j == 0 else 0)
-            if j == len(profiles)-1:
-                if code in ('966','972','948'):
-                    height += 13*math.cos(3*a)
-                elif code in ('968','964','976'):
-                    height += 20*math.sin(a) - 7*math.cos(a)
-                else:
-                    height += (8 if code in MID_BOOTS else 12) * math.cos(2*a)
-            row.append([x + sign*rx*math.sin(a), height, z-rz*math.cos(a)])
-        rows.append(row)
-    m.grid(rows, 0, sign < 0)
-    if sign > 0:
-        m.front = np.array([row[-1] for row in rows])
+        edge = opening
+        material = 3 if code in ('920', '916', '922') else 2
+    # Turn down into the actual footbed. No horizontal sheet through the vamp.
+    lip = m.row(zip(axis + (x-axis)*.94, y-1, z*.96))
+    m.loop(edge, lip, material, returning=code in BOOT_CODES)
+    height = np.interp(z*.91, stations[:, 0], stations[:, 3]) + thickness + 1
+    bed = m.row(zip(axis + (x-axis)*.82, height, z*.91))
+    m.loop(lip, bed, 3)
+    m.join(bed[:count+1], bed[:1] + bed[:count-1:-1], 3)
+
+
+def _heel(m, g, code):
+    # The seat and the heel are a single manifold. Keep the generator's
+    # curved shank and tip, but seat the top rim flush in the sloping sole.
+    n = (20, 16, 12, 8, 6)[m.level]
+    shape = np.asarray(m.points)[m.seat]
+    z, y = shape[:len(shape)//2, [2, 1]].T
+    height = np.interp(-46, z, y) / 1000 + HEEL_RISE
+    p, _, faces, _, _, regions = g.make_needle_heel_geometry(
+        .087, -.048, height, 'L', n_seg=n, shaft_reg=0, tip_reg=1)
+    if code in ROUND_TOES:
+        scale = np.interp(p[:, 1], [0, .012, .044, height], [2.55, 2.2, 1.5, 1.12])
+    else:
+        scale = .86
+    p[:, 0] = .087 + (p[:, 0]-.087)*scale
+    p[:, 2] = -.048 + (p[:, 2]+.048)*scale
+    # Entire heel is in the constant-lift zone. Last.side mirrors it with
+    # the upper and assigns the same 100% Foot weights as the generator.
+    p[:, 1] -= HEEL_RISE
+    p *= 1000
+    p[:n, 2] = -46 + (p[:n, 2]+46)*.92
+    p[:n, 1] = np.interp(p[:n, 2], z, y)
+    start = len(m.points)
+    m.points.extend(p)
+    m.faces.extend(faces + start)
+    m.regions.extend(regions)
+
+    # Join the rectangular seat boundary to the elliptical top ring in
+    # cyclic order, with no hidden cap or intersecting heel cylinder.
+    mid = (shape + np.roll(shape, -1, axis=0)) / 2
+    azimuth = np.arctan2(mid[:, 2]+46, mid[:, 0]-87)
+    at = np.rint(azimuth * n/(2*np.pi)).astype(int) % n
+    for j, a in enumerate(m.seat):
+        b = m.seat[(j+1) % len(m.seat)]
+        k = at[j]
+        m.face(a, b, start+k, 1)
+        for step in range((at[(j+1) % len(at)]-k) % n):
+            m.face(b, start+(k+step+1) % n, start+(k+step) % n, 1)
+
+
+def _shaft(m, opening, code):
+    # Each row begins at the shared rear seam and passes the front once.
+    angle = np.arange(len(opening)) * (2*np.pi/len(opening))
+    sin, cos = np.sin(angle), np.cos(angle)
+    knots = _profiles(code)
+    levels = knots[2:, 0]
+    if m.level == 0:
+        levels = np.sort(np.r_[levels, (levels[1:]+levels[:-1])/2])
+    elif m.level >= 3:
+        if code in TALL_BOOTS:
+            levels = levels[[0, 2, 4, 6, -1]]
+        elif m.level == 4:
+            levels = levels[[0, 2, -1]] if code in MID_BOOTS else levels[[0, -1]]
+
+    # The first row rises over the heel but sweeps down over the instep.
+    # All subsequent rows use the same sections as the fitting API.
+    outer, inner = [], []
+    for y in [96+8*cos, *(np.full_like(angle, h) for h in levels)]:
+        x, z, rx, rz = _sample(knots, y).T
+        outer.append(np.column_stack((x+rx*sin, y, z-rz*cos)))
+        inner.append(np.column_stack((x+(rx-2.6)*sin, y, z-(rz-2.6)*cos)))
+    top = _cuff(code, angle)
+    front = len(opening)//2
+    m.front = np.array([m.points[opening[front]], *(r[front] for r in outer),
+                        (x[front], top[front], z[front]+rz[front])])
+    edge = opening
+    for row in outer:
+        next_edge = m.row(row)
+        m.loop(edge, next_edge, 0)
+        edge = next_edge
+
+    # Roll the leather over, then line the shaft right down to the footbed.
+    if m.level < 3:
+        fold = [(0, 0), (1.7, 0), (2.35, .28), (2.6, .8)]
+    else:
+        fold = [(0, 0), (2.6, 0)]
+    for inset, drop in fold:
+        next_edge = m.row(zip(x+(rx-inset)*sin, top-drop, z-(rz-inset)*cos))
+        m.loop(edge, next_edge, 0)
+        edge = next_edge
+    for row in reversed(inner):
+        next_edge = m.row(row)
+        m.loop(edge, next_edge, 3, returning=True)
+        edge = next_edge
+    return edge
+
+
+def _trim(m, code, sign):
     # A single front panel tapers to the point; no encircling decorations.
     panel = []
-    for j, row in enumerate(rows):
-        x,y,z = row[-1]
+    for j, (x, y, z) in enumerate(m.front):
         w = 1 if j == 0 else (12 if code != '924' else 18)
         panel.append([(x, y, z+1.2), (x+sign*w, y-2, z-0.5)])
     m.grid(panel, 3, sign > 0)
-    if code in ('926','928','918') and m.level < 4:
-        for j in range(1, len(rows)-1):
-            a, b = rows[j][-1], rows[j+1][-1]
+    if code in ('926', '928', '918') and m.level < 4:
+        # Extra smoothing rows must not add extra laces.
+        levels = _profiles(code)[2:-1, 0]
+        if code in TALL_BOOTS and m.level == 3:
+            levels = levels[::2]
+        y = np.r_[m.front[1, 1], levels, m.front[-1, 1]]
+        lace = np.column_stack([np.interp(y, m.front[:, 1], v) for v in m.front.T])
+        for a, b in zip(lace, lace[1:]):
             p = [(a[0]+sign*11,a[1],a[2]+2),
                  ((a[0]+b[0])/2,(a[1]+b[1])/2,(a[2]+b[2])/2+3),
                  (b[0]-sign*11,b[1],b[2]+2)]
@@ -409,6 +575,10 @@ def build(g, code):
     for level in range(5):
         m = Last(level)
         _pump(m, code)
+        _heel(m, g, code)
+        if code in BOOT_CODES:
+            for sign in (-1, 1):
+                _trim(m, code, sign)
         if code in BOOT_DETAILS:
             from atelier import boot
             boot(m, code, _bow)
@@ -417,18 +587,5 @@ def build(g, code):
             vamp(m, code, _bow, _frill, _instep)
         else:
             _adorn(m, code)
-        parts = []
-        for side, sign in [('L', 1), ('R', -1)]:
-            parts.append(m.side(g, side))
-            p,n,i,ib,wb,reg = g.make_needle_heel_geometry(sign*.087, -.048, .054 + HEEL_RISE, side,
-                                n_seg=[14,12,10,8,6][level], shaft_reg=0, tip_reg=1)
-            # The flared heel on the rounded lasts reads differently from a needle heel.
-            if code in ROUND_TOES:
-                scale = np.interp(p[:,1], [0,.012,.044,.088], [2.55,2.2,1.5,1.12])
-            else:
-                scale = .86
-            p[:,0] = sign*.087 + (p[:,0]-sign*.087)*scale
-            p[:,2] = -.048 + (p[:,2]+.048)*scale
-            parts.append(g.split_vertices_by_region(p,n,i,ib,wb,reg,g.region_uv))
-        lods.append(_join(parts))
+        lods.append(_join([m.side(g, side) for side in ('L', 'R')]))
     return lods

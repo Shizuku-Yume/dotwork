@@ -38,6 +38,28 @@ def sections():
     return skirts._Tab(h, a, r, weights, .015*(h - .9), .04*(h - .9))
 
 
+def tapered_sections():
+    """Moving centre, curved taper and a half-step sweep offset."""
+    h = np.linspace(.79, .965, 36)
+    a = -np.pi + (np.arange(96)+.5)*np.pi/48
+    r = (.108 + .009*np.cos(2*a+2.5) - .014*np.tanh((h[:, None]-.92)/.033)
+         + .002*np.sin(3*a+(h[:, None]-.93)*10))
+    return skirts._Tab(h, a, r, sections().w, .007*np.sin((h-.925)*17+2.5),
+                       .007*np.sin((h-.95)*30+2.5))
+
+
+def dot(a, b):
+    return (a*b).sum(-1)
+
+
+def unit(v):
+    return v / np.linalg.norm(v, axis=-1, keepdims=True)
+
+
+def geometric_normals(tri):
+    return unit(np.cross(tri[:, 1]-tri[:, 0], tri[:, 2]-tri[:, 0]))
+
+
 def look(code):
     base = skirts.cm._LOOKS[code]
     if code not in skirts._EXTRA:
@@ -248,6 +270,96 @@ class DrapeTests(unittest.TestCase):
             y = hems[code]
             self.assertLess(min(y[:12]), y[0] - .02)
             self.assertLess(min(y[-12:]), y[-1] - .02)
+
+    def check_outline(self, code, level, tab):
+        p, n, uv, f, joints, weights = skirts._geom(code, look(code), level, tab, PALETTE)
+        prior = (4480, 2592, 1680, 896, 480 if code == '010' else 560)[level]
+        delta = len(f) - prior
+        self.assertLessEqual(delta, (850, 480, 350, 80, 0)[level])
+        outer = (uv[:, 0] < .63) & (uv[:, 1] >= .06)
+        count = outer[f].all(1).sum()
+        if level == 0 and code != '041':
+            self.assertGreater(np.count_nonzero(outer & (uv[:, 1] == .06))-1, 70)
+
+        # Equal positions alone leave cracks when the outline is pushed
+        # along split normals. Check every UV/binding copy, not just a seam.
+        _, first, inv = np.unique(p, axis=0, return_index=True, return_inverse=True)
+        inv = inv.ravel()
+        for attr in (n, joints, weights):
+            np.testing.assert_array_equal(attr, attr[first[inv]])
+        tri = p[f]
+        fn = geometric_normals(tri)
+        corner = dot(fn[:, None], n[f])
+        self.assertGreater(corner[:2*count].min(), .45)
+        self.assertGreater(corner[2*count:].min(), .10)
+        # Exercise both plies and the piping at three outline widths.
+        outline = min(dot(fn, geometric_normals((p+width*n)[f])).min()
+                      for width in (.001, .003, .005))
+        self.assertGreater(outline, .6)
+
+        # Check each angle of the triangle, in both charts. Use the
+        # actual surface direction as well as the pattern meridian.
+        sheet = f[:2*count]
+        a = (uv[outer, 0]-.03)/.58 * (2*np.pi) - np.pi
+        ray = np.stack((np.sin(a), np.zeros_like(a), np.cos(a)), 1)
+        signed = np.vstack((ray, -ray))
+        radial = dot(fn[:2*count, None], signed[sheet]).min()
+        actual = unit(tri[:2*count].mean(1)*[1, 0, 1])
+        actual[count:] *= -1
+        self.assertGreater(radial, .15)
+        self.assertGreater(dot(fn[:2*count], actual).min(), .25)
+
+        # Each facing spans four triangles. Its outward direction is
+        # perpendicular to the through-thickness and the cut, not ±Y.
+        rim = tri[2*count:].reshape(-1, 4, 3, 3)
+        start, end = rim[:, 0, 1], rim[:, 0, 0]
+        inner0, inner1 = rim[:, 3, 1], rim[:, 3, 2]
+        guide = unit(np.cross((end-start)+(inner1-inner0), (start-inner0)+(end-inner1)))
+        facing = dot(fn[2*count:].reshape(-1, 4, 3), guide[:, None]).min()
+        self.assertGreater(facing, .2)
+
+        # Pair real triangles by their welded edge, including the rear seam.
+        welded = inv[f]
+        other = np.roll(welded, -1, axis=1)
+        key = np.minimum(welded, other)*len(p) + np.maximum(welded, other)
+        pairs = np.argsort(key, axis=None).reshape(-1, 2)
+        np.testing.assert_array_equal(key.flat[pairs[:, 0]], key.flat[pairs[:, 1]])
+        left, right = (pairs//3).T
+        across = dot(fn[left], fn[right])
+        folds = across[(left < 2*count) & (right < 2*count)].min()
+        smooth = dot(n[sheet], np.roll(n[sheet], -1, axis=1)).min()
+        self.assertGreater(folds, .3)
+        self.assertGreater(smooth, .7)
+        self.assertGreater(across.min(), -.3)  # also bound the actual turn over the piping
+
+        # The chord, not only its endpoints, must clear the swept table.
+        t = np.arange(1, 8)/8
+        ends = f.ravel()[pairs[:, 0]]
+        nexts = np.roll(f, -1, axis=1).ravel()[pairs[:, 0]]
+        samples = p[ends, None] + (p[nexts]-p[ends])[:, None]*t[:, None]
+        x, y, z = samples.reshape(-1, 3).T
+        _, _, cx, cz = tab.sample(np.zeros_like(y), y, weights=False)
+        x, z = (x-cx)/skirts._AR, z-cz
+        r, _, _, _ = tab.sample(np.arctan2(x, z), y, weights=False)
+        clearance = np.min(np.hypot(x, z)-r)
+        self.assertGreater(clearance, .004)
+        return delta, [radial, corner[:2*count].min(), corner[2*count:].min(),
+                       facing, folds, smooth, outline, 1000*clearance]
+
+    def test_true_normals_weld_and_outline(self):
+        for table in (sections, tapered_sections):
+            tab = table()
+            for level in range(5):
+                worst = np.full(8, np.inf)
+                peak = 0
+                for code in CODES:
+                    with self.subTest(table=table.__name__, level=level, code=code):
+                        delta, metrics = self.check_outline(code, level, tab)
+                        peak = max(peak, delta)
+                        worst = np.minimum(worst, metrics)
+                print(f'{table.__name__} LOD{level}, max +{peak} triangles; '
+                      'min radial/sheet/rim/facing/folds/smooth/outline/chord-mm: '
+                      + ' '.join(f'{v:.3f}' for v in worst))
 
     def test_real_atlases(self):
         tab = sections()

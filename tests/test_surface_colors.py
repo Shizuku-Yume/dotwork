@@ -183,23 +183,13 @@ class SurfaceTests(unittest.TestCase):
             with self.subTest(code=code):
                 self.assertGreater(distance(surface.shade(code, p, n), original).min(), 12)
 
-    def test_one_leg_tape_reaches_the_outer_waist(self):
-        p = arc([.117, -.117], np.linspace(.885, .932, 251)[:, None], .024)
-        n = arc(.44 * np.sign(p[:, 0]), 0., np.sqrt(1. - .44 ** 2))
-        p.flags.writeable = False
-        for code in ('039y', '092', '092y', '100'):
-            with self.subTest(code=code):
-                out = surface.shade(code, p, n)
-                original = hosiery.shade(code, p, n)
-                self.assertGreater(distance(out[::2], cm.LIGHTSKIN_RGB[code]).min(), 35)
-                # The raised binding casts a shadow just below the tape.
-                # Away from it, the left leg must remain unstrapped.
-                before = p[:, 1] < .895
-                left = (p[:, 0] < 0) & (p[:, 1] < .909)
-                np.testing.assert_array_equal(out[before], original[before])
-                np.testing.assert_array_equal(out[left], original[left])
-                np.testing.assert_array_equal(out[300], hosiery.LOOK[code].cuff)
-                np.testing.assert_array_equal(out[-2],out[-1])
+    def test_exposed_thigh_has_no_normal_driven_side_stripe(self):
+        p = arc([.117,-.117],np.linspace(.755,.875,61)[:,None],.024)
+        for code in ('039y','092','092y','100'):
+            for slope in (.41,.44,.47):
+                n = arc(slope*np.sign(p[:,0]),0.,np.sqrt(1.-slope**2))
+                expected = np.broadcast_to(cm.LIGHTSKIN_RGB[code],p.shape)
+                np.testing.assert_array_equal(surface.shade(code,p,n),expected)
 
     def test_stocking_sides_and_no_invented_skirt(self):
         # Sample well to either side of the lining. Under a separate
@@ -254,6 +244,29 @@ class SurfaceTests(unittest.TestCase):
         p[:,1] = pattern_cut.edges('044y',p)[2]-.002
         actual = surface.shade('044y',p,p)
         self.assertGreater(distance(actual,cm.LIGHTSKIN_RGB['044y']).min(),80)
+
+    def test_lining_ends_at_the_leg_opening_not_across_the_thigh(self):
+        # A clear texel can still cast a shadow. Inspect the mesh itself,
+        # including coarse facets which span both cloth and bare skin.
+        for count in (5, 23):
+            x,y = np.meshgrid(np.linspace(-.143,.143,count),np.linspace(.731,.918,14))
+            p = arc(x,y,.048)
+            grid = np.arange(len(p)).reshape(x.shape)
+            a = grid[:-1,:-1].ravel()
+            f = np.column_stack((a,a+1,a+count,a+1,a+count+1,a+count)).reshape(-1,3)
+            n = np.tile([0.,0.,1.],(len(p),1))
+            i = np.tile(np.arange(4,dtype='u1'),(len(p),1))
+            w = np.tile([.65,.35,0.,0.],(len(p),1))
+            for code in ('092','093','036y','092y'):
+                q,_,uv,tri,_,weights = fitted._lining(
+                    code,(p,n,p[:,:2],f,i,w),np.zeros(len(p),bool))
+                used = np.unique(tri)
+                mid = q[tri].mean(1)
+                self.assertFalse(((abs(mid[:,0])>.05)&(mid[:,1]<.82)).any(),code)
+                self.assertTrue(((abs(mid[:,0])<.016)&(mid[:,1]<.82)).any(),code)
+                self.assertGreater(q[used,1].min(),.768)
+                np.testing.assert_allclose(uv[used],q[used,:2],atol=1e-6)
+                np.testing.assert_allclose(weights[used].sum(1),1.,atol=1e-6)
 
     def test_fitted_textile_separates_from_the_lining(self):
         # Both pieces must transmit the backing. The upper binding should

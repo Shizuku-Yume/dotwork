@@ -38,7 +38,6 @@ class Look(NamedTuple):
     finish: str
     top: float | None       # painted cuff, independent of structural AC height
     cuff: tuple[int, int, int] | None = None
-    strap: bool = False
 
 
 _GROUPS = (
@@ -57,13 +56,13 @@ _GROUPS = (
     ('091 091y', Look('milk_white_30d', .72)),
     ('033 033y', Look('sheer_caramel_15d', .72)),
     ('113', Look('sheer_caramel_15d', .73)),
-    ('039y', Look('sheer_plum_15d', .73, (60, 36, 76), True)),
+    ('039y', Look('sheer_plum_15d', .73, (60, 36, 76))),
     ('023 023q 023y', Look('sheer_black_20d', .73, (96, 27, 46))),
     ('049 049y', Look('sheer_black_20d', .73, (122, 27, 46))),
     ('107 107q 145', Look('sheer_black_20d', .73)),
     ('036 036y 048y 090 090y 093 093y 163', Look('sheer_black_20d', .72)),
     ('041', Look('sheer_charcoal_15d', .695, (75, 25, 48))),
-    ('092 092y 100', Look('sheer_black_20d', .72, (38, 29, 44), True)),
+    ('092 092y 100', Look('sheer_black_20d', .72, (38, 29, 44))),
 )
 LOOK = {code: look for group, look in _GROUPS for code in group.split()}
 if LOOK.keys() != ADULT_CODES or sum(len(group.split()) for group, _ in _GROUPS) != len(LOOK):
@@ -77,7 +76,7 @@ DAY_SOCKS = {
     '044': ('Tights', 1., (35, 45, 46)),
     '048': ('Knee', 1., (34, 34, 41)),
 }
-STYLES = ('Crew', 'Knee', 'Tights', 'Plain', 'Seam', 'Long', 'Long73', 'LongStrap')
+STYLES = ('Crew', 'Knee', 'Tights', 'Plain', 'Seam', 'Long', 'Long73')
 NAMES = {key: 'CMN_Character_Tatto_Z' + key for key in STYLES}
 
 
@@ -94,8 +93,6 @@ def mask_style(code):
     kind = preset(code)[0]
     if kind == 'Long':
         look = LOOK[code]
-        if look.strap:
-            return 'LongStrap'
         if look.top == .73:
             return 'Long73'
     return kind
@@ -329,11 +326,6 @@ def shade(code, xyz, normals=None):
         pinch = .073*np.exp(-((distance-.0025)/.0037)**2)
         rgb = np.where((distance >= 0)[:, None], skin*(1-pinch[:, None]), rgb)
         rgb[distance >= .014] = skin
-        if look.strap:
-            # One straight 2 mm tape, only on the positive-X leg.
-            tape = ((x > 0) & (nz > .5) & (distance >= -.003) & (y < .895))
-            mix = tape * _smooth((.024-abs(nx-.44))/.010)
-            rgb += (cuff-rgb)*mix[:, None]
     return np.clip(np.rint(rgb), 0, 255).astype('u1')
 
 
@@ -460,7 +452,6 @@ def masks(g, original):
     # The binary shader can express the scalloped silhouette, not the RGB
     # stitches. Mirror in the two leg charts, leaving daily masks untouched.
     scallop = np.rint(1.5*(1-np.cos((np.minimum(u, 594-u)-148)*np.pi/12)))
-    tape = legs & (v >= 309) & (v <= 434) & (abs(u - (190 + .075*(v-309))) < 1.1)
     patterns = {
         'Crew': legs & (v >= 600),
         'Knee': legs & (v >= 503),
@@ -469,7 +460,6 @@ def masks(g, original):
         'Seam': full & ~seam,
         'Long': legs & (v >= 430+scallop),
         'Long73': legs & (v >= 425+scallop),
-        'LongStrap': (legs & (v >= 430+scallop)) | tape,
     }
     for kind, area in patterns.items():
         yield NAMES[kind], Image.fromarray(area.astype('u1')*255).convert('RGBA')

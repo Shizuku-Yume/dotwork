@@ -172,12 +172,14 @@ def astc_decode_bytes(linear_astc: bytes, w: int, h: int, bw: int, bh: int, srgb
                  h & 0xFF, (h >> 8) & 0xFF, (h >> 16) & 0xFF, 1, 0, 0])
     with tempfile.TemporaryDirectory() as td:
         ap = Path(td) / 't.astc'
-        tp = Path(td) / 't.tga'
+        # Tiny footerless TGA mips are shorter than Pillow's footer seek.
+        tp = Path(td) / 't.png'
         ap.write_bytes(hdr + linear_astc)
         mode = '-ds' if srgb else '-dl'
         subprocess.run([ASTCENC, mode, ap, tp, '-silent', '-j', '2'],
                        check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
-        return Image.open(tp).convert('RGBA').copy()
+        with Image.open(tp) as image:
+            return image.convert('RGBA')
 
 
 def bntx_find_brtis(buf: bytes | bytearray, bntx_start: int = 0) -> dict[str, dict]:
@@ -926,6 +928,34 @@ def fill_constant_astc(buf: bytearray, start: int, name: str, rgba: tuple[int, .
     buf[off:off + info['img_sz']] = block * (info['img_sz'] // 16)
 
 
+def _cloth_atlas(buf, start):
+    """Repartition AC_024's three ASTC 8x8 images without moving BNTX data.
+
+    MU and NM are uniform. Trade their redundant rows for a double-width
+    colour/alpha chart, retaining all eleven mip pointers and relocations.
+    """
+    textures = bntx_find_brtis(buf,start)
+    offset = textures['AC_024_BC']['mip_offs'][0]
+    end = textures['AC_024_NM']['mip_offs'][0]+textures['AC_024_NM']['img_sz']
+    for suffix,width,height in (('BC',2048,1024),('MU',1024,256),('NM',1024,256)):
+        info = textures['AC_024_'+suffix]
+        bo = info['brti']
+        pointers = start + struct.unpack_from('<Q',buf,bo+0x70)[0]
+        base = offset
+        log = mip_block_height_log2(height,8,4)
+        struct.pack_into('<II',buf,bo+0x24,width,height)
+        struct.pack_into('<I',buf,bo+0x34,log)
+        for mip in range(info['mips']):
+            w,h = max(1,width>>mip),max(1,height>>mip)
+            block = 1 << mip_block_height_log2(h,8,log)
+            struct.pack_into('<Q',buf,pointers+8*mip,offset-start)
+            offset += ((w+31)//32)*((h+64*block-1)//(64*block))*block*512
+        struct.pack_into('<I',buf,bo+0x50,offset-base)
+    if offset > end:
+        raise ValueError('Garment atlas exceeds the carrier image pool')
+    buf[offset:end] = bytes(end-offset)
+
+
 def region_uv(p: np.ndarray, n: np.ndarray, reg: int) -> tuple[float, float]:
     """Keep projected colour coordinates away from atlas seams."""
     du = float(np.clip(p[2] * 0.65, -0.16, 0.16))
@@ -1033,7 +1063,7 @@ def write_skinned_ac_shoe(
     inv_bind_by_pal: dict[int, np.ndarray],
     lods_geom: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]],
     tex_bc: Image.Image,
-    *, matb: bytes | None = None,
+    *, matb: bytes | None = None, shadow_lods=None,
 ):
     """Pack one skinned garment with all visible LODs and a matching shadow."""
     assert len(new_name) == 6 and new_name.startswith('AC_')
@@ -1109,7 +1139,7 @@ def write_skinned_ac_shoe(
     st_budget = sld['idx_cnt'] // 3
     # Pick highest-detail LOD that fits ShadowModel cleanly WITHOUT truncation!
     shd_geom = None
-    for cand in lods_geom:
+    for cand in (lods_geom if shadow_lods is None else shadow_lods):
         if len(cand[0]) <= sv_budget and len(cand[3]) <= st_budget:
             shd_geom = cand
             break
@@ -1148,11 +1178,13 @@ def write_skinned_ac_shoe(
     struct.pack_into('<H', bf, shd_sh['fshp_off'] + 0x58, len(used_bones))
 
     bntx_start = bf.find(b'BNTX')
+    if tex_bc.size == (2048,1024):
+        _cloth_atlas(bf,bntx_start)
     # Stock AC_024 / CD_023 cloth MU; the neutral packed normal has all four
     # channels near 128, not the conventional RGB normal (128,128,255,255).
     fill_constant_astc(bf, bntx_start, 'AC_024_MU', (0, 0, 255, 255))
     fill_constant_astc(bf, bntx_start, 'AC_024_NM', (128, 128, 128, 128))
-    bntx_inject_img(bf, bntx_start, 'AC_024_BC', tex_bc, quality='-fast')
+    bntx_inject_img(bf, bntx_start, 'AC_024_BC', tex_bc, quality='-medium')
 
     # --- 4. Rename AC_024 -> new_name in BFRES + BNTX + MATB ---
     bfres_rename_model(bf, 'AC_024', new_name)
@@ -1250,7 +1282,8 @@ def pitch_model(buf, bones, m2b, shapes):
 
 def patch_female_cd_model(mid: str, strip_shoes: bool = True,
                           has_bare_feet: bool = True,
-                          boot_cover: float = 0.0) -> bool:
+                          shoe: str | None = None) -> bool:
+    boot_cover = couture_shoes.cover_height(shoe)
     riding_boot = boot_cover > .40
     kind, code = mid.split('_', 1)
     src = BASE_ROMFS / 'Character' / kind / code / f'{mid}.bfres.zst'
@@ -1259,7 +1292,7 @@ def patch_female_cd_model(mid: str, strip_shoes: bool = True,
     buf = bytearray(zstd.decompress(src.read_bytes()))
     bones, m2b, shapes = parse_bfres_all_lods(buf)
     if mid in PERSONAL:
-        wardrobe.fit(sys.modules[__name__], buf, code, bones, m2b, shapes, boot_cover)
+        wardrobe.fit(sys.modules[__name__], buf, code, bones, m2b, shapes, shoe)
         out = OUT_ROMFS / src.relative_to(BASE_ROMFS)
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_bytes(zstd.compress(buf))
@@ -1764,9 +1797,10 @@ def patch_asset_table(ref_invs: dict[str, np.ndarray]):
     out_p.write_bytes(out_bytes)
     print(f'  Patched {patched_shoes} shoe records (+{extra_covered} extra shared-model records) & {patched_tights} linear-calibrated tights records -> {out_p} ({new_fsz:,} bytes)')
     print(f'  Fitted {len(models_to_strip)} models; {sum(not v for v in models_to_strip.values())} boot-only')
-    boot_cover = {mid: min(couture_shoes.cover_height(code) for code in styles)
-                  for mid, styles in styles_by_model.items()}
-    return models_to_strip, boot_cover, preview
+    # Shared models must fit the shortest boot, or the open shoe if worn.
+    shoes = {mid: min(styles, key=lambda s: (couture_shoes.cover_height(s),s))
+             for mid,styles in styles_by_model.items()}
+    return models_to_strip, shoes, preview
 
 # ============================================================================
 # Part 7: Offline silhouette and palette checks
@@ -2010,7 +2044,7 @@ def main():
     build_binary_stocking_masks()
 
     print('\n=== Step 4: Patching AssetTable.bin ===')
-    models_to_strip, boot_cover, preview = patch_asset_table(ref_invs)
+    models_to_strip, shoes, preview = patch_asset_table(ref_invs)
 
     print('=== Step 5: Packing continuous costumes and shared footwear ===')
     all_cd_targets = set(models_to_strip) | PERSONAL
@@ -2021,7 +2055,7 @@ def main():
         has_bare = models_to_strip.get(mid, True)
         return mid, patch_female_cd_model(mid, strip_shoes=do_strip,
                                           has_bare_feet=has_bare,
-                                          boot_cover=boot_cover.get(mid, 0.0))
+                                          shoe=shoes[mid])
 
     patched_cd = 0
     # Each painted garment also runs a mip encoder pool.

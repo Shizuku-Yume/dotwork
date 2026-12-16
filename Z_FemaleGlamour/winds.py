@@ -163,8 +163,7 @@ PANELS: dict[str, list[tuple]] = {
         )),
     ],
 
-    # The low suspended crescent: two crescent tips and a scalloped
-    # central curtain. The sweep is transverse, instead of long hanging tails.
+    # Short lace crescent with a long central train and raised corners.
     '036y': [
         ('Spine2', 'lace', 'a9436b', 'f0b898', 0.68, 5, 9, (
             ((-126, 1312, -75), (-100, 1310, -76), (-74, 1308, -77)),
@@ -175,8 +174,8 @@ PANELS: dict[str, list[tuple]] = {
         ('Spine2', 'fan', '471039', 'e2a0ae', 0.89, 6, 10, (
             ((-46, 1309, -88), (0, 1310, -88), (46, 1311, -88)),
             ((-104, 1167, -207), (15, 1179, -294), (119, 1166, -208)),
-            ((-166, 1081, -272), (-12, 1022, -350), (157, 1070, -301)),
-            ((-162, 1043, -254), (8, 975, -328), (177, 1041, -276)),
+            ((-177, 1003, -266), (-52, 950, -363), (134, 976, -277)),
+            ((-113, 845, -262), (-19, 554, -350), (76, 793, -265)),
         )),
         ('Spine2', 'lace', '6d1f56', 'cb2866', 0.63, 5, 8, (
             ((81, 1307, -82), (100, 1310, -76), (119, 1313, -70)),

@@ -407,7 +407,7 @@ def edges(code, xyz):
 
 def _interpolate(mesh, a, b, h):
     """Add edge samples, interpolating influences in joint space."""
-    p,n,uv,_,ib,w,t,hand = mesh
+    p,n,uv,_,ib,w = mesh[:6]
     def interp(values, unit=False):
         extra = values[a] + (values[b]-values[a])*h
         if unit:
@@ -420,8 +420,12 @@ def _interpolate(mesh, a, b, h):
     ids = np.argsort(-weights,axis=1,kind='stable')[:,:4]
     extra = np.take_along_axis(weights,ids,axis=1)
     extra /= extra.sum(1,keepdims=True)
-    return (interp(p),interp(n,True),interp(uv),None,np.vstack((ib,ids.astype('u1'))),
-            np.vstack((w,extra)),interp(t,True),np.concatenate((hand,hand[a])))
+    result = (interp(p),interp(n,True),interp(uv),None,
+              np.vstack((ib,ids.astype('u1'))),np.vstack((w,extra)))
+    if len(mesh) == 6:
+        return result  # The accessory writer builds its own tangent frame.
+    t,hand = mesh[6:]
+    return (*result,interp(t,True),np.concatenate((hand,hand[a])))
 
 
 def _refine(code, level):
@@ -690,6 +694,52 @@ def cap_section(mesh, faces, a, b, normal, rise):
             np.vstack((faces,cap)),np.vstack((ib,ids.astype(ib.dtype))),
             np.vstack((w,weights[ids]/weights[ids].sum())),np.vstack((t,tangent)),
             np.append(hand,hand[a[0]]))
+
+
+def refine_limbs(skin, dress, panels):
+    """Spend spare index space on long, curved edges without splitting seams."""
+    first = skin['lods'][-1]
+    adjacent = dress['lods'][0]['idx_off'] - (first['idx_off']+2*first['idx_cnt']) < 8
+    available = [sum(ld['idx_cnt']//3 for ld in shape['lods']) for shape in (skin,dress)]
+    used = [sum(len(parts[k]) for parts in panels) for k in (1,2)]
+    if adjacent:
+        spare = sum(available)-sum(used)
+    elif used[0]>available[0] or used[1]>available[1]:
+        spare = available[1]-sum(used)
+    else:
+        spare = available[1]-used[1]
+    # Each split on an interior edge adds two triangles. Leave room for
+    # 8-byte alignment of the ten index buffers in the shared allocation.
+    remaining = (spare-16)//2
+    for j,threshold in enumerate((.019,.032)):
+        if remaining <= 0:
+            break
+        mesh,body,cloth = panels[j]
+        p,n = mesh[:2]
+        a,b = cloth.ravel(),cloth[:,[1,2,0]].ravel()
+        mid = .5*(p[a]+p[b])
+        arm = (abs(mid[:,0])>.19)&(abs(mid[:,0])<.46)
+        leg = (mid[:,1]>.14)&(mid[:,1]<.736)
+        region = np.flatnonzero(leg|arm)
+        ab = np.sort(np.column_stack((a[region],b[region])),axis=1)
+        edges,inv,count = np.unique(ab,axis=0,return_inverse=True,return_counts=True)
+        left,right = edges.T
+        chord = p[right]-p[left]
+        width = np.linalg.norm(chord,axis=1)
+        bend = np.einsum('ij,ij->i',chord,n[right]-n[left])*.125
+        # Preserve hard seams and intentional inward folds. The midpoint
+        # comes from the two endpoint tangent planes, not a global scale.
+        take = (count==2)&(width>threshold)&(bend>.00015)
+        choices = np.flatnonzero(take)
+        if len(choices)>remaining:
+            priority = bend[choices]*width[choices]
+            take.fill(False)
+            take[choices[np.argpartition(priority,-remaining)[-remaining:]]] = True
+        refined,faces = _bisect(mesh,cloth,region[take[inv]])
+        lift = np.minimum(bend[take],.0014)
+        refined[0][len(p):] += lift[:,None]*refined[1][len(p):]
+        panels[j] = refined,body,faces
+        remaining -= len(lift)
 
 
 def _span(first, second, need):

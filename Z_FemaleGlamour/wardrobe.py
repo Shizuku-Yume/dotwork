@@ -251,7 +251,33 @@ def _frame(v, handed):
     return (handed<<30) | (z<<20) | (y<<10) | x
 
 
-def _pack(g, buf, shape, li, level, faces, remap, inv, cover, colors=None):
+def _fit_shaft(p, shoe):
+    # A cut height is not a cuff height: the calf can be wider than the
+    # shaft well above the last triangle hidden by a shared riding boot.
+    cuff = couture_shoes.cuff_height(shoe)
+    y = p[:,1]
+    take = (y>.096) & (y<cuff+.092)
+    x,y,z = p[take].T
+    cx,cz,rx,rz = couture_shoes.shaft_profile(shoe,y)
+    dx,dz = abs(x)-cx,z-cz
+    # Keep clear of the lining even on the coarsest polygonal section.
+    # Include the 2.6 mm return, interpolation between calf stations and
+    # the chord of each faceted boot section, not just the outer ellipse.
+    radius = np.hypot(dx/(rx-.007),dz/(rz-.007))
+    ease = cm._step(y-.119,.046)*cm._step(cuff+.056-y,.072)
+    scale = 1 - ease*(1-1/np.maximum(1.,radius))
+    p[take,0] = np.copysign(cx+dx*scale,x)
+    # The forefoot moves back up the sloped footbed during the ankle tuck.
+    # Raise nearby sole vertices together, rather than flattening them onto
+    # the floor (which would create coincident seams on the outsole).
+    foot = p[:,1] < .080
+    z = p[foot,2]
+    lift = .009*cm._step(.065-z,.032)*cm._step(z+.016,.046)
+    p[foot,1] += lift*cm._step(.049-p[foot,1],.055)
+    p[take,2] = cz+dz*scale
+
+
+def _pack(g, buf, shape, li, level, faces, remap, inv, shoe, colors=None):
     ld, vb = shape['lods'][li],shape['vb']
     v, idx = np.unique(faces.ravel(), return_inverse=True)
     p,n,uv,ib,w,t,sign = (level[j][v] for j in (0,1,2,4,5,6,7))
@@ -269,10 +295,11 @@ def _pack(g, buf, shape, li, level, faces, remap, inv, cover, colors=None):
     x += (np.copysign(.085,x)-x)*foot*.33
     y += (.010+.045*heel-.33*y)*foot
     z -= .40*np.maximum(z-.088,0)*foot
-    if cover:
-        tuck = .26*np.clip((cover+.035-y)/.05,0,1)
+    if shoe in couture_shoes.BOOT_CODES:
+        tuck = .26*np.clip((couture_shoes.cover_height(shoe)+.035-y)/.05,0,1)
         x += (np.copysign(.091,x)-x)*tuck
         z += (-.023-z)*tuck
+        _fit_shaft(p,shoe)
     couture_shoes.raise_arch(p,n,t)
     stride = vb['stride']
     start = vb['file_off']+ld['first_v']*stride
@@ -296,11 +323,11 @@ def _pack(g, buf, shape, li, level, faces, remap, inv, cover, colors=None):
     struct.pack_into('<f',buf,shape['rad_ptr']+4*li,rad)
 
 
-def fit(g,buf,code,bones,palette,shapes,cover):
+def fit(g,buf,code,bones,palette,shapes,shoe):
     bo = buf.index(b'BNTX')
     key = f'CD_{code}_BC'
     if code in NATIVE:
-        native_fit.fit(g,sys.modules[__name__],buf,code,bones,palette,shapes,cover)
+        native_fit.fit(g,sys.modules[__name__],buf,code,bones,palette,shapes,shoe)
         # Dye the intact garment, preserving its folds and material detail.
         image = g.bntx_decode_img(buf,key,bo)
         pixels = np.array(image)
@@ -331,17 +358,18 @@ def fit(g,buf,code,bones,palette,shapes,cover):
     if code == '022':
         levels = [pattern_cut.single_shoulder(level) for level in levels]
     panels = [tailoring.cut(code,level) for level in levels]
+    pattern_cut.refine_limbs(skin,dress,panels)
     pattern_cut.layout(buf,skin,dress,panels)
     for j,(level,body,cloth) in enumerate(panels):
         underlayers.shape_lower(code,level,cloth)
         figure.sculpt(code,level)
         tailoring.fit(code,level[0])
-        _pack(g,buf,skin,j,level,body,remap,inv,cover)
-        _pack(g,buf,dress,j,level,cloth,remap,inv,cover)
+        _pack(g,buf,skin,j,level,body,remap,inv,shoe)
+        _pack(g,buf,dress,j,level,cloth,remap,inv,shoe)
     level = next(l for l in levels if _fits(shadow['lods'][0],l[3]))
     silhouette = (level[0].copy(), *level[1:])
     tailoring.fit(code,silhouette[0])
-    _pack(g,buf,shadow,0,silhouette,level[3],remap,inv,cover)
+    _pack(g,buf,shadow,0,silhouette,level[3],remap,inv,shoe)
     textures = g.bntx_find_brtis(buf,bo)
     for suffix,image in _maps(g,code):
         if suffix == 'Lace':
@@ -352,4 +380,4 @@ def fit(g,buf,code,bones,palette,shapes,cover):
         if desc['fmt'] >> 8 == 0x20:
             inject_bc7(g,buf,desc,image)
         else:
-            g.bntx_inject_img(buf,bo,name,image,quality='-fast')
+            g.bntx_inject_img(buf,bo,name,image,quality='-medium' if suffix=='BC' else '-fast')

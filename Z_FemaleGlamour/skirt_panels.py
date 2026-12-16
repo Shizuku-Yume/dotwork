@@ -190,7 +190,11 @@ def _stations(code, count):
     if mirror:
         marks = np.unique(np.r_[0., marks[marks > 0]])
         count //= 2
-    spans = np.diff(marks)
+    # Spend more columns on a steep bias cut than on a level span of
+    # equal angle. A 100 mm rise counts for another .4 rad of sweep.
+    cut, heights = np.asarray(_EDGES[code]).T
+    drop = np.interp(np.rad2deg(marks), cut, heights, period=360.)
+    spans = np.hypot(np.diff(marks), .004*np.diff(drop))
     if len(spans) > count:
         raise ValueError(f'Insufficient meridians for {code} cut')
     n = np.ones(len(spans), dtype=int)
@@ -493,17 +497,43 @@ def _slice_table(g, raw, body, dbones, dpal, car_map, level):
     return _Tab(_H, ang, r, wt, cx, cz)
 
 
+def _pressed(code, look, tab, a, y):
+    """Round the relief in angle/height space, not across tilted UV rows."""
+    # At a high vent, adjacent hems can differ by many rows. Evaluate
+    # the original pleats on a common 2.5-degree x 5 mm reference sweep.
+    # Reflect them at the cut so a rolled fold meets its piping smoothly.
+    mer = np.linspace(-np.pi, np.pi, 144, endpoint=False)
+    hem, _ = _drape(code, look, tab, mer, np.array([0.]))
+    top = _topline(code, mer)[:, None]
+    length = top - hem[:, None]
+    line = np.arange(.70, 1.06, .005)
+    sy = np.minimum(top, hem[:, None] + abs(line - hem[:, None]))
+    d = (top - sy) / length
+    throw = _relief(_folds(code, mer[:, None], d), sy, 1-d, length)
+
+    # A 15 mm press plus half a nominal mesh interval per axis. The
+    # circular kernel has no seam; larger LOD intervals cannot alias
+    # narrow ridges into alternating inward and outward facets.
+    va = (.015/.13)**2 + (np.pi/(len(a)-1))**2
+    vy = .015**2 + (.075/(y.shape[1]-1))**2
+    az = np.exp((np.cos(a[:, None]-mer)-1) / va)
+    vertical = np.exp(-.5*(y[:, :, None]-line)**2 / vy)
+    around = (az @ throw) / az.sum(1, keepdims=True)
+    rounded = np.einsum('ij,ikj->ik', around, vertical) / vertical.sum(2)
+    return rounded * _smooth((y[:, -1:]-y)/.035)
+
+
 def _shell(code, look, level, tab):
-    # A complete ring at every height. Lift the hem at the slits instead of
-    # clipping triangles independently (which leaves unshared cut vertices).
-    # Re-spend vertical samples on the perimeter. 010 had no slit columns
-    # in the original carrier and has a tighter 504-triangle final slot.
-    na, nr = ((70, 16), (54, 12), (42, 10), (32, 7), (28, 5))[level]
+    # One row's worth of triangles now rounds both bindings. Add
+    # meridians near the camera; keep 041's exact yoke reservation.
+    na, nr = ((82, 13), (60, 10), (48, 8), (32, 6), (28, 4))[level]
+    if code == '041':
+        na, nr = ((70, 15), (54, 11), (42, 9), (32, 6), (28, 4))[level]
     if level == 4 and code == '010':
         na = 24
     a = _stations(code, na)
     trow = np.linspace(0., 1., nr)
-    hem_y, fold = _drape(code, look, tab, a, trow)
+    hem_y, _ = _drape(code, look, tab, a, trow[:1])
     top = _topline(code, a)
     tt = np.tile(trow, (na + 1, 1))
     y = hem_y[:, None] + (top - hem_y)[:, None] * tt
@@ -526,14 +556,29 @@ def _shell(code, look, level, tab):
     ease += (.5 * step * half_step + .004 * (18 / _DENSITY[level][0])**2) * waist
     # Only positive relief outside the eased lining. Compress it at
     # raised openings, without disturbing the shared waist compensation.
-    ease += _relief(fold, y, tt, (top-hem_y)[:, None]).ravel()
+    ease += _pressed(code, look, tab, a, y).ravel()
     dx, dz = _AR * np.sin(aa), np.cos(aa)
     pos = np.stack((cx + (r + ease) * dx, yy, cz + (r + ease) * dz), 1)
-    grid = np.arange(len(aa)).reshape(na+1,nr)
-    low, high = grid[:-1,:-1], grid[1:,:-1]
-    faces = np.stack((low,high,high+1, low,high+1,low+1),axis=-1).reshape(-1,3)
-    return pos, aa, yy, ttf, w, faces
 
+    # Coarse thigh triangles traverse a longer chord as the knee lifts.
+    # Leave the extra travel in front, fading to a fitted waistband.
+    x, y, z = pos.T
+    room = np.clip((.972-y)/.06,0.,1.)
+    front = (.008,.009,.017,.018,.031)[level]
+    rear = (.003,.003,.015,.016,.018)[level]
+    z += np.clip((z+.015)/.045,-1,1)*(.003 + np.where(z>-.015,front,rear)*room)
+    x += np.clip(x/.13,-1,1)*(.003 + .008*room)
+    pos[-nr:] = pos[:nr]
+    # Split on the short diagonal of the fitted quad. A fixed diagonal
+    # cuts across the full rise of every other side of a slit.
+    grid = np.arange(len(aa)).reshape(na+1, nr)
+    left, right = grid[:-1, :-1], grid[1:, :-1]
+    direct = ((pos[left]-pos[right+1])**2).sum(2)
+    other = ((pos[right]-pos[left+1])**2).sum(2)
+    faces = np.where((direct < other)[..., None],
+                     np.stack((left, right, right+1, left, right+1, left+1), -1),
+                     np.stack((left, right, left+1, right, right+1, left+1), -1))
+    return pos, aa, yy, ttf, w, faces.reshape(-1, 3)
 
 
 def _normals(pos, faces):
@@ -555,17 +600,79 @@ def _boundary(faces):
     b = np.sort(idx[cnt == 1])
     return edges[b]
 
+
+def _unit(v):
+    return v / np.linalg.norm(v, axis=-1, keepdims=True)
+
+
+def _sheet_normals(mid, faces, ray, rows):
+    # Corner angles, not triangle area: a long oblique face should not
+    # own the lighting of the small return on the other side. Accumulate
+    # both sides of the UV cut before normalising.
+    tri = mid[faces]
+    edge = _unit(np.roll(tri, -1, axis=1) - tri)
+    back = -np.roll(edge, 1, axis=1)
+    angles = np.arccos(np.clip((edge*back).sum(2), -1., 1.))
+    normals = _unit(np.cross(edge[:, 0], back[:, 0]))
+    acc = np.zeros_like(mid)
+    np.add.at(acc, faces.ravel() % (len(mid)-rows),
+              (angles[..., None]*normals[:, None]).reshape(-1, 3))
+    acc[-rows:] = acc[:rows]
+    # Ease the highlight toward the ply separation direction where
+    # the binding turns over. Lining and shell share one normal field.
+    y = mid[:, 1].reshape(-1, rows)
+    border = np.minimum(y-y[:, :1], y[:, -1:]-y)
+    bias = .25 + .50*(1-_smooth(border/.020))
+    return _unit(_unit(acc) + bias.reshape(-1, 1)*ray)
+
+
+def _binding(mid, half, normal, rows):
+    """Round both edges, retaining separate UVs but no split outline."""
+    grid = np.arange(len(mid)).reshape(-1, rows)
+    # Traverse each boundary in its sheet winding. The last vertex of
+    # each loop is only a UV copy of its first.
+    band = np.stack((grid[:, 0], grid[::-1, -1]))
+    root, end = band[:, :-1], band[:, 1:]
+    path = mid[root]
+    tangent = _unit(np.roll(path, -1, axis=1) - path)
+    prev = np.roll(tangent, 1, axis=1)
+    forward = (tangent + prev)*.5
+    turn = (tangent - prev)*.5
+    # At the tip of a V, keep the mitre in the plane of both incident
+    # edges. The correction tends to zero on a straight stretch.
+    axis = normal[root]
+    axis = axis - turn*(axis*turn).sum(-1, keepdims=True)
+    crest = _unit(np.cross(forward, axis))
+    # Use the thinner of the two sections perpendicular to the seam.
+    d = half[root]
+    width = np.minimum(np.linalg.norm(np.cross(d, tangent), axis=-1),
+                       np.linalg.norm(np.cross(d, prev), axis=-1))
+    # On an oblique turn the two seam tangents eat into different
+    # plies. Ease the crest toward the wider half of the mitre.
+    reach = (.80 + .125*(turn**2).sum(-1))*width / np.linalg.norm(forward, axis=-1)
+    shift = .75*(_unit(d)*turn).sum(-1, keepdims=True)*(crest*turn).sum(-1, keepdims=True)
+    peak = path + reach[..., None]*crest + shift*d
+
+    def close(loop):
+        return np.concatenate((loop, loop[:, :1]), axis=1).reshape(-1, 3)
+
+    # Four piping chart corners per span and a shared centre row.
+    # Index both plies directly so their position, normal and skinning
+    # are identical to the sheet, also after inverse-shell expansion.
+    size = len(mid)
+    corners = np.stack((root, end, end+size, root+size), -1).ravel()
+    sides = np.arange(len(corners)).reshape(*root.shape, 4)
+    outer0, outer1, inner1, inner0 = np.moveaxis(sides, -1, 0)
+    middle = np.arange(band.size).reshape(band.shape) + len(corners)
+    m0, m1 = middle[:, :-1], middle[:, 1:]
+    faces = np.stack((outer1, outer0, m0, outer1, m0, m1,
+                      m1, m0, inner0, m1, inner0, inner1), -1)
+    return corners, band.ravel(), close(peak), close(crest), faces.reshape(-1, 3)
+
+
 def _geom(code, look, level, tab, car_map):
     pos, aa, yy, tt, w, faces = _shell(code, look, level, tab)
-
-    # Coarse thigh triangles traverse a longer chord as the knee lifts.
-    # Leave the extra travel in front, fading to a fitted waistband.
-    x, y, z = pos.T
-    room = np.clip((.972-y)/.06,0.,1.)
-    front = (.008,.009,.017,.018,.031)[level]
-    rear = (.003,.003,.015,.016,.018)[level]
-    z += np.clip((z+.015)/.045,-1,1)*(.003 + np.where(z>-.015,front,rear)*room)
-    x += np.clip(x/.13,-1,1)*(.003 + .008*room)
+    x, y, _ = pos.T
     if level >= 2:
         # Far LODs have too few cross-section samples for twist weights.
         # Crossfade between the two thigh roots and the fixed hip instead.
@@ -575,61 +682,31 @@ def _geom(code, look, level, tab, car_map):
         w[:,car_map['Jnt_C_Hip']] = 1-leg
         w[:,car_map['Jnt_L_Leg1']] = leg*share
         w[:,car_map['Jnt_R_Leg1']] = leg*(1-share)
-    # Keep both UV endpoints, but weld their geometry and lighting exactly.
     rows = np.count_nonzero(aa == -np.pi)
-    pos[-rows:] = pos[:rows]
     w[-rows:] = w[:rows]
-    n_shell = _normals(pos, faces)
-    seam = n_shell[:rows] + n_shell[-rows:]
-    n_shell[:rows] = n_shell[-rows:] = seam / np.linalg.norm(seam, axis=1, keepdims=True)
 
     # Lining: same cut, slid inward along the contour ray, reversed winding.
     n0 = len(pos)
-    lpos = pos.copy()
-    lpos[:,0] -= _LINING_IN * _AR * np.sin(aa)
-    lpos[:,2] -= _LINING_IN * np.cos(aa)
-    lpos[-rows:] = lpos[:rows]
-
-    # Bound edges bridge shell and lining along hem, slit and waistband.
-    bedges = _boundary(faces)
-    fp, fa, fw, kind = [], [], [], []
-    ff = []
-    for o1, o2 in bedges:
-        if abs(aa[o1]) == np.pi and aa[o1] == aa[o2]:
-            continue  # The duplicate UV columns coincide at the back seam.
-        b = len(fp)
-        fp += [pos[o1], pos[o2], lpos[o2], lpos[o1]]
-        fa += [aa[o1], aa[o2], aa[o2], aa[o1]]
-        fw += [w[o1], w[o2], w[o2], w[o1]]
-        kind.append(tt[o1] > .97 and tt[o2] > .97)
-        ff.extend(((b+1,b,b+3),(b+1,b+3,b+2)))
-    fp = np.asarray(fp)
-    fa = np.asarray(fa)
-    fw = np.asarray(fw).reshape(-1, w.shape[1])
-    ff = np.asarray(ff).reshape(-1, 3)
-    n_face = _normals(fp, ff)
-    # Coincident piping corners smooth together across the bound edge.
-    _, grp = np.unique(np.rint(fp * 1e4).astype('i'), axis=0,
-                       return_inverse=True)
-    acc = np.zeros_like(n_face)
-    np.add.at(acc, grp, n_face)
-    n_face = acc[grp] / np.maximum(
-        np.linalg.norm(acc[grp], axis=1, keepdims=True), 1e-9)
-
-    # Assemble: shell | lining | facings.
-    P = np.vstack((pos, lpos, fp))
-    N = np.vstack((n_shell, -n_shell, n_face))
+    gap = _LINING_IN * np.stack((_AR*np.sin(aa), np.zeros_like(aa), np.cos(aa)), 1)
+    gap[-rows:] = gap[:rows]
+    mid = pos - .5*gap
+    n_shell = _sheet_normals(mid, faces, _unit(gap), rows)
+    corners, band, peak, crest, ff = _binding(mid, .5*gap, n_shell, rows)
+    sheets = np.vstack((pos, pos-gap))
+    normals = np.vstack((n_shell, -n_shell))
+    P = np.vstack((sheets, sheets[corners], peak))
+    N = np.vstack((normals, normals[corners], crest))
+    I = np.vstack((faces, faces[:, ::-1] + n0, ff + 2*n0))
+    edge = np.r_[corners % n0, band]
+    W = np.vstack((w, w, w[edge]))
     u_s = .03 + .58 * (aa + np.pi) / (2 * np.pi)
     v_s = .06 + .92 * tt
     u_l = .65 + .32 * (aa + np.pi) / (2 * np.pi)
-    u_f = .03 + .58 * (fa + np.pi) / (2 * np.pi)
-    v_f = np.where(np.repeat(kind, 4), .030, .008) \
-        + np.tile([0., 0., .016, .016], len(kind))
+    v_f = np.where(tt[edge] > .97, .038, .016)
+    v_f[:len(corners)] += np.where(corners < n0, -.008, .008)
     UV = np.vstack((np.stack((u_s, v_s), 1),
                     np.stack((u_l, v_s), 1),
-                    np.stack((u_f, v_f), 1)))
-    I = np.vstack((faces, faces[:, ::-1] + n0, ff + 2 * n0))
-    W = np.vstack((w, w, fw))
+                    np.stack((u_s[edge], v_f), 1)))
     # Top-4 influences in carrier palette space, normalised.
     js = np.argsort(-W, axis=1)[:, :4]
     Wb = np.take_along_axis(W, js, axis=1)

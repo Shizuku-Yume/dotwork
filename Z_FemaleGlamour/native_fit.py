@@ -102,7 +102,7 @@ def _keep(g, code, name, mesh, names):
     return f[keep]
 
 
-def fit(g, wardrobe, buf, code, bones, palette, shapes, cover):
+def fit(g, wardrobe, buf, code, bones, palette, shapes, shoe):
     skin,dress = shapes[:2]
     names = np.asarray([bones[k][6:] for k in palette])
     slots = {bones[b]:k for k,b in enumerate(palette)}
@@ -156,5 +156,5 @@ def fit(g, wardrobe, buf, code, bones, palette, shapes, cover):
     pattern_cut.layout(buf,skin,dress,levels)
     for j,(body,bf,df) in enumerate(levels):
         cloth,colors = pairs[j]
-        wardrobe._pack(g,buf,skin,j,body,bf,identity,inv,cover)
-        wardrobe._pack(g,buf,dress,j,cloth,df,identity,inv,0,colors=colors)
+        wardrobe._pack(g,buf,skin,j,body,bf,identity,inv,shoe)
+        wardrobe._pack(g,buf,dress,j,cloth,df,identity,inv,None,colors=colors)
