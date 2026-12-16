@@ -191,6 +191,20 @@ class SurfaceTests(unittest.TestCase):
                 expected = np.broadcast_to(cm.LIGHTSKIN_RGB[code],p.shape)
                 np.testing.assert_array_equal(surface.shade(code,p,n),expected)
 
+    def test_inner_thigh_is_clear_between_cuff_and_join(self):
+        # Both sides of the split chart, including the back of the thigh.
+        p = arc([-.022,.022,-.024,.024], np.linspace(.753,.830,155)[:,None],
+                [-.014,-.014,-.035,-.035])
+        n = arc(-np.sign(p[:,0]),0.,0.)
+        for code in CODES:
+            if hosiery.LOOK[code].top is None:
+                continue
+            with self.subTest(code=code):
+                h = np.empty(len(p),'f')
+                rgb = surface.shade(code,p,n,relief=h)
+                np.testing.assert_array_equal(rgb,hosiery.shade(code,p,n))
+                np.testing.assert_array_equal(h,0)
+
     def test_stocking_sides_and_no_invented_skirt(self):
         # Sample well to either side of the lining. Under a separate
         # skirt, a thigh must still have its own leg material.

@@ -207,7 +207,7 @@ def write(g, code, buf, chart):
     if key in skirt_panels.BY_MODEL:
         skirt,image = skirt_panels.piece(code,tabs,slots)
     elif key in veil.BY_MODEL:
-        skirt,image = veil.piece(code,tabs)
+        skirt,image = veil.piece(code,tabs,slots)
     if skirt is not None:
         atlas.paste(image.resize((1024,512),Image.Resampling.LANCZOS),(0,512))
     art = couture_panels.chart(panels)

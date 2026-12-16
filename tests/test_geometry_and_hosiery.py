@@ -135,7 +135,9 @@ def asset_table_check(g):
     defaults = [(aid,'CD_'+look[0]) for aid,look in g.LOOKS.items()]
     variants = [(g.DEFAULTS['CD_044'],'CD_027y'), (g.DEFAULTS['CD_027'],'CD_027y'),
                 (g.DEFAULTS['CD_049'],'CD_049y'), (g.DEFAULTS['CD_098'],'CD_049y')]
-    records = defaults+variants
+    stock = [('AID_オルヘル','BD_221'),('AID_老人女','BD_221'),('AID_トロイア','BD_228c'),
+             ('AID_タホウニア','CD_114'),('AID_タホウニア','CD_114y'),('AID_トロイア','CD_145')]
+    records = defaults+variants+stock
     data = bytearray(0x40+0x180*len(records))
     rel = []
     strings = bytearray('アセットテーブル\0Heels\0'.encode())
@@ -154,14 +156,18 @@ def asset_table_check(g):
     for i, (aid, mid) in enumerate(records):
         rec = 0x40+i*0x180
         string(rec+0x30, mid)
-        struct.pack_into('<H', data, rec+0x20, 1)
+        options = ['JID_無職','デフォルト衣装'] if i < len(defaults) else ['イベント']
+        struct.pack_into('<HH', data, rec+0x20, len(options),16)
         group = len(data)
-        data.extend(bytes(32))
+        data.extend(bytes(16*len(options)))
         pointer(rec+0x28, group)
-        struct.pack_into('<H', data, group, 2)
-        pointer(group+8, group+16)
-        string(group+16, aid)
-        string(group+24, 'デフォルト衣装' if i < len(defaults) else 'イベント')
+        for j, option in enumerate(options):
+            terms = len(data)
+            data.extend(bytes(16))
+            struct.pack_into('<HH', data, group+16*j, 2,8)
+            pointer(group+16*j+8, terms)
+            string(terms,aid)
+            string(terms+8,option)
     base = len(data)+(len(rel)+len(strings_at))*8+8
     for offset, target in strings_at.items():
         pointer(offset, base+target)
@@ -181,8 +187,24 @@ def asset_table_check(g):
               patch.object(g.legwear, 'uses_make', return_value=False)):
             _, fitted_shoes, _ = g.patch_asset_table({})
             out = (g.OUT_ROMFS/'GameData/AssetTable.bin').read_bytes()
+        for i,(aid,_) in enumerate(records):
+            rec = 32+0x40+i*0x180
+            first = 32+struct.unpack_from('<Q',out,rec+0x28)[0]
+            branches = []
+            for j in range(struct.unpack_from('<H',out,rec+0x20)[0]):
+                count,ptr = struct.unpack_from('<H6xQ',out,first+16*j)
+                terms = struct.unpack_from(f'<{count}Q',out,32+ptr)
+                branches.append([out[32+t:out.index(0,32+t)].decode() for t in terms])
+            if i < len(defaults):
+                guard = ['!AID_老オルヘル'] if aid=='AID_オルヘル' else []
+                assert branches == [[aid,'JID_無職',*guard],[aid,*guard]]
+            else:
+                assert branches == [[aid,'イベント']]
+            if i>=len(defaults)+len(variants):
+                assert struct.unpack_from('<H',out,rec+0x98)[0] == 0
+                assert records[i][1] not in fitted_shoes
         shoes = []
-        for i in range(len(defaults),len(records)):
+        for i in range(len(defaults),len(defaults)+len(variants)):
             rec = 32+0x40+i*0x180
             count, = struct.unpack_from('<H',out,rec+0x98)
             ptr, = struct.unpack_from('<Q',out,rec+0xa0)

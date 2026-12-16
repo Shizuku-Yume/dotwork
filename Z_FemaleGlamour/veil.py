@@ -198,7 +198,7 @@ def _billow(code, a, d):
     raise KeyError(code)
 
 
-def _wrap(code, level, tab):
+def _wrap(code, level, tab, car_map):
     """A continuous, lined cut with two open front edges and a closed facing."""
     # Closed bound shell: 4*((cols+1)*rows-1) faces. Compress vertically,
     # spending four extra columns on the distant cut instead of losing tips.
@@ -246,7 +246,7 @@ def _wrap(code, level, tab):
     a = a.ravel()
     # Solely outward drape and forward-biased stride room. Apply both along
     # the sampled elliptical ray so the two plies share the same projection.
-    r, w, cx, cz = tab.sample(a, y)
+    r, _, cx, cz = tab.sample(a, y, weights=False)
     dx, dz = skirt._AR*np.sin(a), np.cos(a)
     fall = skirt._smooth((.954-y)/.13)
     flutes = (.5+.5*np.cos(2*np.pi*folds*(u+bias*(1-t)**2))).ravel()
@@ -259,6 +259,10 @@ def _wrap(code, level, tab):
     ease += .001*(throw*press*release).ravel()
     travel = (.003, .004, .017, .018, .032)[level]
     ease += travel*skirt._smooth(dz/.50)*skirt._smooth((.957-y)/.04)
+    # The raised thigh moves out as well as forward in a lateral roll.
+    # Offset both plies along the same ray so the opening and gauge hold.
+    room = .024 if code == '114' else .016
+    ease += room*skirt._smooth((dz+.18)/.76)*np.clip((.98-y)/.10,0,1)
     grid = np.arange(len(a)).reshape(-1, rows)
     lo, hi = grid[:-1, :-1], grid[1:, :-1]
     faces = np.stack((lo, hi, hi+1, lo, hi+1, lo+1), axis=-1).reshape(-1, 3)
@@ -285,11 +289,7 @@ def _wrap(code, level, tab):
                              .08+.36*np.tile(t.ravel(), cols+1)))
     piping = np.tile(((.1, .02), (.13, .02), (.13, .04), (.1, .04)), (len(i), 1))
     uv = np.vstack((chart, chart + (0., .5), piping))
-    # Prune after contour interpolation, before duplicating the lining.
-    slots = np.argsort(-w, axis=1)[:, :4].astype('u1')
-    weights = np.take_along_axis(w, slots, axis=1).astype('f')
-    weights /= weights.sum(axis=1, keepdims=True)
-    slots = np.where(weights > 0, slots, slots[:, :1])
+    slots, weights = skirt._stride_weights(p, car_map)
     return (pos, norm, uv, tris, np.vstack((slots, slots, slots[edge % len(p)])),
             np.vstack((weights, weights, weights[edge % len(p)])))
 
@@ -426,5 +426,5 @@ def _atlas(code):
     return Image.fromarray(pixels)
 
 
-def piece(code, tabs):
-    return [_wrap(code, lv, tab) for lv,tab in enumerate(tabs)], _atlas(code)
+def piece(code, tabs, car_map):
+    return [_wrap(code, lv, tab, car_map) for lv,tab in enumerate(tabs)], _atlas(code)

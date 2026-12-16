@@ -239,7 +239,17 @@ def _palette(g, buf, bones, palette, shadow):
     if len(ids)>shadow['bone_cnt']:
         raise ValueError('Skeleton exceeds the shadow palette allocation')
     struct.pack_into(f'<{len(ids)}H',buf,shadow['bone_ptr'],*ids)
-    return remap, inverses
+    # Some bodies (notably 037) tilt the neck and translate the head.
+    # Preserve the host rig shared with the face, and move the donor seam
+    # into its bind pose instead of changing the animation matrices.
+    corrections = {}
+    for name in ('Jnt_C_Neck','Jnt_C_Head'):
+        slot = slots[name]
+        source = g.get_bone_inv_bind(raw,name)
+        target = inverses[slot]
+        if not np.array_equal(source[:3],target):
+            corrections[slot] = np.linalg.solve(target[:,:3],source[:3]-target)
+    return remap, inverses, corrections
 
 
 def _fits(ld, faces):
@@ -277,13 +287,23 @@ def _fit_shaft(p, shoe):
     p[take,2] = cz+dz*scale
 
 
-def _pack(g, buf, shape, li, level, faces, remap, inv, shoe, colors=None):
+def _pack(g, buf, shape, li, level, faces, remap, inv, shoe, colors=None, *, corrections=None):
     ld, vb = shape['lods'][li],shape['vb']
     v, idx = np.unique(faces.ravel(), return_inverse=True)
     p,n,uv,ib,w,t,sign = (level[j][v] for j in (0,1,2,4,5,6,7))
     ib = remap[ib]
     if not np.allclose(w.sum(1),1.,atol=1e-5):
         raise ValueError(f"{shape['name']} LOD{li}: unnormalised weights")
+    if corrections:
+        # Evaluate every influence from the original vertex, including
+        # shadow vertices before reducing them to the two strongest bones.
+        for slot, delta in corrections.items():
+            rows, cols = np.nonzero(ib==slot)
+            rot = delta[:,:3].T
+            weight = w[rows,cols,None]
+            p[rows] += weight*(level[0][v[rows]]@rot + delta[:,3])
+            n[rows] += weight*(level[1][v[rows]]@rot)
+            t[rows] += weight*(level[6][v[rows]]@rot)
     if vb['skin']==2:
         ib, w = ib[:,:2],w[:,:2]
         w /= w.sum(1,keepdims=True)
@@ -347,7 +367,7 @@ def fit(g,buf,code,bones,palette,shapes,shoe):
     skin = next(s for s in shapes if s['name'].endswith('_Body__Mat_Body'))
     dress = next(s for s in shapes if s['name'].endswith('_Dress__Mat_Dress'))
     shadow = next(s for s in shapes if s['name'].startswith('ShadowModel__'))
-    remap, inv = _palette(g,buf,bones,palette,shadow)
+    remap, inv, corrections = _palette(g,buf,bones,palette,shadow)
     for sh in shapes:
         for ld in sh['lods']:
             np.frombuffer(buf,('u1','<u2','<u4')[ld['idx_fmt']],ld['idx_cnt'],ld['idx_off']).fill(0)
@@ -364,12 +384,12 @@ def fit(g,buf,code,bones,palette,shapes,shoe):
         underlayers.shape_lower(code,level,cloth)
         figure.sculpt(code,level)
         tailoring.fit(code,level[0])
-        _pack(g,buf,skin,j,level,body,remap,inv,shoe)
-        _pack(g,buf,dress,j,level,cloth,remap,inv,shoe)
+        _pack(g,buf,skin,j,level,body,remap,inv,shoe,corrections=corrections)
+        _pack(g,buf,dress,j,level,cloth,remap,inv,shoe,corrections=corrections)
     level = next(l for l in levels if _fits(shadow['lods'][0],l[3]))
     silhouette = (level[0].copy(), *level[1:])
     tailoring.fit(code,silhouette[0])
-    _pack(g,buf,shadow,0,silhouette,level[3],remap,inv,shoe)
+    _pack(g,buf,shadow,0,silhouette,level[3],remap,inv,shoe,corrections=corrections)
     textures = g.bntx_find_brtis(buf,bo)
     for suffix,image in _maps(g,code):
         if suffix == 'Lace':

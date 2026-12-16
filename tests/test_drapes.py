@@ -17,7 +17,7 @@ CODES = """
 010 023 025y 027y 033y 036y 039y 044y 048y 050y 052 052y 090 091
 091y 092y 099y 114y
 """.split()
-PALETTE = {'Jnt_C_Hip': 0, 'Jnt_L_Leg1': 1, 'Jnt_R_Leg1': 2}
+PALETTE = {'Jnt_C_Hip': 0, 'Jnt_L_Leg1Twist': 1, 'Jnt_R_Leg1Twist': 2}
 LIMITS = ((12455, 15027), (9692, 11270), (6952, 7513), (3757, 3756), (1739, 1502))
 # Before the yoke is appended. Its reserved capacity must not shrink.
 LACE_PRIOR = ((3400, 5600), (2082, 3240), (1540, 2352), (944, 1320), (668, 900))
@@ -248,6 +248,33 @@ class DrapeTests(unittest.TestCase):
             check_silhouettes(self, level, masks, initial, focus, (.18, .12, .32), .20)
             print(f'  sampled clearance {clearance*1000:.3f} mm; '
                   f'normal spacing {thickness*1000:.3f} mm')
+
+    def test_stride_over_changing_thigh_support(self):
+        # A convex hull can abruptly leave the thighs for the pelvis. Even
+        # with that change of support, cloth must move without folding over.
+        tab = sections()
+        tab.w.fill(0)
+        below = tab.y[:, None] < .865
+        tab.w[:, :, 0] = ~below
+        tab.w[:, :, 1] = below * np.clip(.5 + np.sin(tab.a), 0, 1)
+        tab.w[:, :, 2] = below - tab.w[:, :, 1]
+        for level in (0, 3):
+            p, n, uv, f, joints, weights = skirts._geom('010', look('010'), level, tab, PALETTE)
+            outer = (uv[:, 0] < .63) & (uv[:, 1] >= .06)
+            f = f[outer[f].all(1)]
+            q, normal = p.copy(), n.copy()
+            for joint, degrees in ((1, -60), (2, 30)):
+                a = np.deg2rad(degrees)
+                c, s = np.cos(a), np.sin(a)
+                delta = np.array([[c-1, s], [-s, c-1]])
+                w = (weights * (joints == joint)).sum(1, keepdims=True)
+                q[:, 1:] += w * ((p[:, 1:] - [.872, .003]) @ delta)
+                normal[:, 1:] += w * (n[:, 1:] @ delta)
+            self.assertGreater(np.max(abs(q[outer]-p[outer])), .025)
+            self.assertGreater(dot(geometric_normals(q[f]), normal[f].mean(1)).min(), 0.)
+            def lengths(t):
+                return np.linalg.norm(t - np.roll(t, 1, axis=1), axis=2)
+            self.assertLess((lengths(q[f]) / lengths(p[f])).max(), 2.)
 
     def test_cut_landmarks(self):
         tab = sections()

@@ -2,7 +2,7 @@
 
 Each variant gets a fitted band of cloth wrapped on the actual
 CD_007 Mat_Body hip contour — never a painted skirt across the legs. Panels
-borrow hip and thigh weights from the donor through the carrier palette. The cut
+blend the hip and thigh roots across the full span of the cloth. The cut
 uses the hem and bias from couture_materials._LOOKS plus panel-specific vents,
 with bound edges, a real lining and piped facings.
 """
@@ -340,7 +340,7 @@ def _drape(code, look, tab, a, t):
     lift, fold = _pattern(code, a[:, None], 1 - t[None, :])
     hem_y = look.hem + .001*lift[:, 0]
     if look.accent == 'bias':
-        r0, _, cx0, _ = tab.sample(a, np.full_like(a, look.hem))
+        r0, _, cx0, _ = tab.sample(a, np.full_like(a, look.hem), weights=False)
         hem_y += .070 * (cx0 + r0 * _AR * np.sin(a))
     for side in _openings(code, look):
         hem_y = np.maximum(hem_y, _SLIT_Y - abs(a - side) / _SLIT_K)
@@ -371,28 +371,34 @@ def _segments(p, faces, wy, y):
             if (ya - y) * (yb - y) < 0:
                 t = (y - ya) / (yb - ya)
                 pt = p[va] + (p[vb] - p[va]) * t
-                wr = wy[va] + (wy[vb] - wy[va]) * t
+                if wy is not None:
+                    wr = wy[va] + (wy[vb] - wy[va]) * t
             elif ya == y != yb:
-                pt, wr = p[va], wy[va]
+                pt = p[va]
+                if wy is not None:
+                    wr = wy[va]
             elif yb == y != ya:
-                pt, wr = p[vb], wy[vb]
+                pt = p[vb]
+                if wy is not None:
+                    wr = wy[vb]
             else:
                 continue
             key = tuple(np.round(pt, 6))
             if key not in keys:
                 keys.add(key)
                 pts.append(pt)
-                wrs.append(wr)
+                if wy is not None:
+                    wrs.append(wr)
         if len(pts) >= 2:
             segs.append((pts[0], pts[1]))
-            wsegs.append((wrs[0], wrs[1]))
+            if wy is not None:
+                wsegs.append((wrs[0], wrs[1]))
     return segs, wsegs
 
 
 def _sweep(segs, wsegs, ang):
     """Drape over a convex section, not into the valley between the legs."""
     points = np.asarray(segs).reshape(-1,3)[:,[0,2]]
-    weights = np.vstack(wsegs)
     p, idx = np.unique(np.round(points,6),axis=0,return_index=True)
     def chain(order):
         stack = []
@@ -406,7 +412,7 @@ def _sweep(segs, wsegs, ang):
             stack.append(i)
         return stack[:-1]
     hull = chain(range(len(p))) + chain(reversed(range(len(p))))
-    p, weights = p[hull], weights[idx[hull]]
+    p = p[hull]
     center = (p.max(0)+p.min(0))*.5
     q = p-center
     # Intersect all rays against the supporting half-planes. The minimum
@@ -419,6 +425,9 @@ def _sweep(segs, wsegs, ang):
     distances = np.divide(bound, den, out=np.full_like(den,np.inf), where=den>0)
     hit = distances.argmin(1)
     radius = distances[np.arange(len(ang)),hit]
+    if not wsegs:
+        return radius, None, center
+    weights = np.vstack(wsegs)[idx[hull]]
     along = radius[:,None]*rays-q[hit]
     blend = np.clip((along*e[hit]).sum(1)/(e[hit]**2).sum(1),0,1)[:,None]
     w = weights[hit]*(1-blend) + weights[(hit+1)%len(p)]*blend
@@ -458,7 +467,7 @@ class _Tab:
 
 
 def _slice_table(g, raw, body, dbones, dpal, car_map, level):
-    """Sweep one donor LOD: outer contour + carrier-space weights per (y, a)."""
+    """Sweep one donor LOD for the shared hip and thigh envelope."""
     p, _, _, f, ib, w = g.read_lod_geom(raw, body, level)
     remap = np.full(256, -1, np.int32)
     for i in range(min(256, len(dpal))):
@@ -475,26 +484,16 @@ def _slice_table(g, raw, body, dbones, dpal, car_map, level):
     skip = ((slots < 0) & (w > 0)).any(1)
     faces = f[(p[f, 1].min(1) < _H[-1]) & (p[f, 1].max(1) > _H[0])]
     faces = faces[~skip[faces].any(1)]
-    # Donor weights accumulated in carrier palette space (order-free).
-    on_slice = np.zeros(len(p),bool)
-    on_slice[faces] = True
-    ok = (slots>=0) & on_slice[:,None]
-    wy = np.zeros((len(p),int(slots[ok].max())+1),np.float32)
-    sel = ok.ravel()
-    np.add.at(wy, (np.repeat(np.arange(len(p)), 4)[sel],
-                   np.clip(slots, 0, None).ravel()[sel]),
-              w.ravel()[sel])
     ang = -np.pi + (np.arange(_NA) + .5) * (2 * np.pi / _NA)
     r = np.empty((len(_H), _NA))
-    wt = np.zeros((len(_H), _NA, wy.shape[1]), np.float32)
     cx = np.empty(len(_H))
     cz = np.empty(len(_H))
     for j, y in enumerate(_H):
-        segs, wsegs = _segments(p, faces, wy, y)
+        segs, wsegs = _segments(p, faces, None, y)
         if not segs:
             raise ValueError(f'No donor slice at y={y:.3f} (LOD {level})')
-        r[j], wt[j], (cx[j], cz[j]) = _sweep(segs, wsegs, ang)
-    return _Tab(_H, ang, r, wt, cx, cz)
+        r[j], _, (cx[j], cz[j]) = _sweep(segs, wsegs, ang)
+    return _Tab(_H, ang, r, None, cx, cz)
 
 
 def _pressed(code, look, tab, a, y):
@@ -540,7 +539,7 @@ def _shell(code, look, level, tab):
     aa = np.repeat(a, nr)
     yy = y.ravel()
     ttf = tt.ravel()
-    r, w, cx, cz = tab.sample(aa, yy)
+    r, _, cx, cz = tab.sample(aa, yy, weights=False)
     ease = _WAIST_EASE + (_HEM_EASE - _WAIST_EASE) * _smooth((.945 - yy) / .15)
     # A straight span must clear the contour at its midpoint, not just
     # at its endpoints. Include the lining and the sloped hip section.
@@ -558,6 +557,19 @@ def _shell(code, look, level, tab):
     # raised openings, without disturbing the shared waist compensation.
     ease += _pressed(code, look, tab, a, y).ravel()
     dx, dz = _AR * np.sin(aa), np.cos(aa)
+    # Allow for the advancing thigh below the waist. Concentrate the extra
+    # travel between the vents so their steep returns keep their shape.
+    travel = (.016, .015, .006, .005, 0.)[level]
+    ease += travel * (.4*_smooth((.91-yy)/.075)
+                      + np.maximum(dz, 0)**4 * _smooth((.96-yy)/.065))
+    # The short flares end directly over the socket. On distant meshes
+    # a longer chord also spans the thigh during a lateral roll.
+    spread = .006 if level >= 3 else 0.
+    if code in ('114y','027y'):
+        spread = .012
+    elif code in ('021x','041','044y'):
+        spread = .006
+    ease += spread*_smooth((dz+.05)/.48)*_smooth((.96-yy)/.065)
     pos = np.stack((cx + (r + ease) * dx, yy, cz + (r + ease) * dz), 1)
 
     # Coarse thigh triangles traverse a longer chord as the knee lifts.
@@ -568,6 +580,8 @@ def _shell(code, look, level, tab):
     rear = (.003,.003,.015,.016,.018)[level]
     z += np.clip((z+.015)/.045,-1,1)*(.003 + np.where(z>-.015,front,rear)*room)
     x += np.clip(x/.13,-1,1)*(.003 + .008*room)
+    # Ease the front above the raised knee without widening the slits.
+    z += .008*_smooth((z+.05)/.14)
     pos[-nr:] = pos[:nr]
     # Split on the short diagonal of the fitted quad. A fixed diagonal
     # cuts across the full rise of every other side of a slit.
@@ -578,7 +592,7 @@ def _shell(code, look, level, tab):
     faces = np.where((direct < other)[..., None],
                      np.stack((left, right, right+1, left, right+1, left+1), -1),
                      np.stack((left, right, left+1, right, right+1, left+1), -1))
-    return pos, aa, yy, ttf, w, faces.reshape(-1, 3)
+    return pos, aa, ttf, faces.reshape(-1, 3)
 
 
 def _normals(pos, faces):
@@ -670,20 +684,27 @@ def _binding(mid, half, normal, rows):
     return corners, band.ravel(), close(peak), close(crest), faces.reshape(-1, 3)
 
 
+def _stride_weights(pos, car_map):
+    # Blend across both sockets instead of inheriting abrupt changes of
+    # support at hull edges. Follow the same twist as the donor thigh on
+    # the front quarters; the seat and waistband stay close to the hip.
+    x, y, z = pos.T
+    share = np.clip(.5 + x/.21, 0, 1)
+    leg = np.clip((.96-y)/.22, 0, 1) * np.clip(.80 + 2.5*z, .55, 1)
+    front = .5+.5*np.tanh((z-.020)/.040)
+    leg += .16*front*np.tanh(x/.095)**2*np.exp(-((y-.89)/.094)**2)
+    w = np.column_stack((1-leg, leg*share, leg*(1-share), np.zeros_like(leg)))
+    hip = car_map['Jnt_C_Hip']
+    slots = np.array([hip, car_map['Jnt_L_Leg1Twist'], car_map['Jnt_R_Leg1Twist'], hip], 'u1')
+    # The shadow draw keeps just the two strongest influences.
+    order = np.argsort(-w, axis=1)
+    return slots[order], np.take_along_axis(w, order, axis=1).astype('f')
+
+
 def _geom(code, look, level, tab, car_map):
-    pos, aa, yy, tt, w, faces = _shell(code, look, level, tab)
-    x, y, _ = pos.T
-    if level >= 2:
-        # Far LODs have too few cross-section samples for twist weights.
-        # Crossfade between the two thigh roots and the fixed hip instead.
-        share = np.clip(.5+x/.155,0,1)
-        leg = np.clip((.95-y)/.115,0,1)
-        w.fill(0)
-        w[:,car_map['Jnt_C_Hip']] = 1-leg
-        w[:,car_map['Jnt_L_Leg1']] = leg*share
-        w[:,car_map['Jnt_R_Leg1']] = leg*(1-share)
+    pos, aa, tt, faces = _shell(code, look, level, tab)
     rows = np.count_nonzero(aa == -np.pi)
-    w[-rows:] = w[:rows]
+    joints, w = _stride_weights(pos, car_map)
 
     # Lining: same cut, slid inward along the contour ray, reversed winding.
     n0 = len(pos)
@@ -698,7 +719,8 @@ def _geom(code, look, level, tab, car_map):
     N = np.vstack((normals, normals[corners], crest))
     I = np.vstack((faces, faces[:, ::-1] + n0, ff + 2*n0))
     edge = np.r_[corners % n0, band]
-    W = np.vstack((w, w, w[edge]))
+    Ib = np.vstack((joints, joints, joints[edge]))
+    Wb = np.vstack((w, w, w[edge]))
     u_s = .03 + .58 * (aa + np.pi) / (2 * np.pi)
     v_s = .06 + .92 * tt
     u_l = .65 + .32 * (aa + np.pi) / (2 * np.pi)
@@ -707,14 +729,6 @@ def _geom(code, look, level, tab, car_map):
     UV = np.vstack((np.stack((u_s, v_s), 1),
                     np.stack((u_l, v_s), 1),
                     np.stack((u_s[edge], v_f), 1)))
-    # Top-4 influences in carrier palette space, normalised.
-    js = np.argsort(-W, axis=1)[:, :4]
-    Wb = np.take_along_axis(W, js, axis=1)
-    if np.any(Wb.sum(1) <= 0):
-        raise ValueError('Unweighted skirt vertex')
-    Wb = (Wb / Wb.sum(1, keepdims=True)).astype(np.float32)
-    Ib = js.astype(np.uint8)
-    Ib[Wb == 0] = Ib[:, :1].repeat(4, 1)[Wb == 0]
     return P, N, UV, I, Ib, Wb
 
 
@@ -800,7 +814,7 @@ def _atlas(code, look, tab):
 
 
 def carrier_tables(g, carrier, inv):
-    """Swept hip contour + carrier-space weights for all five LODs.
+    """Swept hip contour and carrier slots for all five LODs.
 
     Shared with other overlay builders (veil) so every garment drapes over
     the same CD_007 donor sections.

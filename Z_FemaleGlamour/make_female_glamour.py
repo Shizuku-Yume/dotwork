@@ -61,9 +61,7 @@ LOOKS = {
     'AID_アンナ': ('163', '938', hosiery.preset('163'), '安娜'),
     'AID_オリンピア': ('050y', '940', None, '奥琳琵娅'),
     'AID_フィアナ': ('037', '924', hosiery.preset('037'), '绯亚娜'),
-    'AID_トロイア': ('145', '948', None, '特洛伊亚'),
     'AID_ニネ': ('041', '950', None, '妮涅'),
-    'AID_タホウニア': ('114', '952', None, '塔霍尼雅'),
     'AID_アナトリア': ('024', '912', hosiery.preset('024'), '爱娜特莉亚'),
     'AID_ソフィア': ('091', '932', None, '索绯雅'),
     'AID_オルヘル': ('021', '954', None, '欧露赫露'),
@@ -84,13 +82,17 @@ LOOKS = {
     'AID_ハルヴィン': ('054', '976', None, '哈尔温'),
 }
 DEFAULTS = {'CD_' + body: aid for aid, (body, _, _, _) in LOOKS.items()}
-PERSONAL = {'CD_'+code for code in wardrobe.CODES}
+# Keep the design catalogue and its slot numbering stable. Only the active
+# roster is packed. BD_221 is shared by the old disguise and senior NPCs.
+STOCK_BODIES = {'CD_114','CD_114y','CD_145','BD_221','BD_228c'}
+PERSONAL = {'CD_'+code for code in wardrobe.CODES} - STOCK_BODIES
 NATIVE = {'CD_'+code for code in wardrobe.NATIVE}
 # Personal dress fallback only: never treat these as a source of skin colour.
 BODY_SHOES = {'CD_022': '910', 'CD_022e': '910', 'CD_024y': '936', 'CD_048': '934',
               'CD_037y': '912', 'CD_044y': '914', 'CD_036y': '950',
               'CD_092y': '964', 'CD_099y': '956', 'CD_054y': '976',
               'CD_093y': '948', 'CD_025y': '950', 'CD_034y': '970'}
+ACTIVE_SHOES = {shoe for _,shoe,_,_ in LOOKS.values()} | set(BODY_SHOES.values())
 
 # Only shared class models still need island-based shoe removal.
 CUSTOM_STRIP_YMAX = {'CD_375a': .17, 'CD_375b': .17}
@@ -1671,7 +1673,7 @@ def patch_asset_table(ref_invs: dict[str, np.ndarray]):
         if not cd_raw or not cd_raw.startswith(('CD_', 'BD_')):
             return
         base_m = cd_raw.split('(')[0].strip()
-        if base_m == 'CD_351v':
+        if base_m in STOCK_BODIES or base_m == 'CD_351v':
             return
         if base_m in ('CD_Invisible', 'CD_023w', 'CD_023p', 'CD_022w', 'CD_113w') or '#' in base_m:
             return
@@ -1700,12 +1702,23 @@ def patch_asset_table(ref_invs: dict[str, np.ndarray]):
                 sh_id = '918'
         elif base_m.startswith('BD_') and sh_id in couture_shoes.BOOT_CODES:
             sh_id = '922'
+        # The later unmasked Orhel and Leda's dancer previews borrow
+        # shared bodies. Retain their own heads, not the other wearers'.
+        if base_m == 'CD_009' and own == 'AID_オルヘル':
+            custom = 'CD_021x'
+        elif base_m == 'CD_381b' and own == 'AID_レダ':
+            custom = 'CD_023y'
+        else:
+            custom = None
+        if custom:
+            set_str_ptr(rec+0x30, custom)
+        garment = custom or base_m
         entries = [f'AC_{sh_id}(Jnt_C_Head)']
         for garments in (skirt_panels.BY_MODEL, veil.BY_MODEL, fitted.BY_MODEL):
-            if base_m in garments:
-                entries.append(f'AC_{garments[base_m]}(Jnt_C_Head)')
+            if garment in garments:
+                entries.append(f'AC_{garments[garment]}(Jnt_C_Head)')
         if not append_garments(rec, entries):
-            if base_m in PERSONAL:
+            if garment in PERSONAL:
                 raise ValueError(f'No garment slots: {base_m} at {rec:#x}')
             return
         touched_recs.add(rec)
@@ -1774,6 +1787,32 @@ def patch_asset_table(ref_invs: dict[str, np.ndarray]):
     if primary != expected or len(set(primary.values())) != len(expected):
         raise ValueError(f'Personal outfit coverage mismatch: {expected.items() - primary.items()}')
     print(f'  Verified {len(primary)} distinct personal shoes on default outfit conditions')
+    # Each personal costume has parallel unclassed / default / hub
+    # branches. Remove just the trailing default requirement, preserving
+    # chapter and mask selectors and the ordering of later story overrides.
+    # Shorten the branch, not its pooled terms (shared by other records).
+    for rec in touched_recs:
+        groups = condition_groups(rec)
+        if (read_str_at(ptr_val(rec+0x30)) or '').split('(')[0].strip() in ('CD_021','CD_021x','CD_009'):
+            # The stock senior disguise supplies a body but no accessory
+            # reset. Keep it from inheriting the ordinary garment and shoes.
+            for j, group in enumerate(groups):
+                if 'AID_オルヘル' not in group:
+                    continue
+                branch = ptr_val(rec+0x28)+16*j
+                terms = [tag for tag in group if tag != 'デフォルト衣装']
+                terms.append('!AID_老オルヘル')
+                pos = len(data)
+                data.extend(bytes(8*len(terms)))
+                struct.pack_into('<H',data,branch,len(terms))
+                struct.pack_into('<Q',data,branch+8,pos)
+                for k, tag in enumerate(terms):
+                    set_str_ptr(pos+8*k,tag)
+            continue
+        for j, group in enumerate(groups):
+            if (group and group[0] in LOOKS and group[-1] == 'デフォルト衣装'
+                    and group[:-1]+['JID_無職'] in groups):
+                struct.pack_into('<H', data, ptr_val(rec+0x28)+16*j, len(group)-1)
 
     # Rebuild AssetTable binary cleanly
     while len(data) % 8 != 0:
@@ -1998,10 +2037,11 @@ def render_closeup_verification_sheets(preview):
             prims.append((Pa, Na, UVa, Ia, ac_tex, (18.0, 0.10)))
         return prims
 
-    cases = [(body, shoe) for body, shoe, _, _ in LOOKS.values()] + [('024y','936')]
+    cases = [(body, shoe) for body, shoe, _, _ in LOOKS.values()] + [('024y','936'),('093y','948')]
     labels = {shoe: name for _, shoe, _, name in LOOKS.values()}
     labels['936'] = '爱娜特莉亚 · 后期'
-    assert labels.keys() == PALETTES.keys()
+    labels['948'] = '努蒂奴 · 后期'
+    assert labels.keys() == ACTIVE_SHOES
     w, h = 310, 250
     sheet = Image.new('RGB', (4 * w, ((len(cases) + 1) // 2) * (h + 28)), (15, 17, 22))
     draw = ImageDraw.Draw(sheet)
@@ -2028,6 +2068,16 @@ def render_closeup_verification_sheets(preview):
 
 def main():
     OUT_ROMFS.mkdir(parents=True, exist_ok=True)
+    # Rebuilding into an existing installation must also retire old loose
+    # overrides. Keep 948: the later 093 outfit still uses that boot.
+    retired = {'AC_'+fitted._ACCESSORIES[m] for m in STOCK_BODIES if m in fitted._ACCESSORIES}
+    retired.update('AC_'+c for c in PALETTES.keys()-ACTIVE_SHOES)
+    for mid in STOCK_BODIES | retired:
+        kind,code = mid.split('_')
+        folder = OUT_ROMFS/'Character'/kind/code
+        (folder/f'{mid}.bfres.zst').unlink(missing_ok=True)
+        if kind == 'AC':
+            (folder/f'{mid}.matb.zst').unlink(missing_ok=True)
     ref_cd023 = zstd.decompress((BASE_ROMFS / 'Character/CD/023/CD_023.bfres.zst').read_bytes())
     ref_invs = {bn: get_bone_inv_bind(ref_cd023, bn) for bn in FOOT_CHAIN_NAMES}
     assert all(v is not None for v in ref_invs.values())
@@ -2037,7 +2087,7 @@ def main():
     g = sys.modules[__name__]
 
     print('\n=== Step 2: Building footwear ===')
-    for code in PALETTES:
+    for code in sorted(ACTIVE_SHOES):
         lods = couture_shoes.build(g, code)
         write_skinned_ac_shoe('AC_' + code, carrier_bf, inv_bind_by_pal, lods, make_shoe_atlas(code))
     print('\n=== Step 3: Building binary-calibrated stocking masks ===')

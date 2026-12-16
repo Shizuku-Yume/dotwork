@@ -23,6 +23,12 @@ _PIECES = {
 }
 
 
+def _joined(y):
+    # CD_007 has two separate leg charts up to 830 mm. A projected
+    # scallop there repeats its shadow on both thighs, across empty space.
+    return _step(y-.836,.012)
+
+
 def _pattern(code, x, y, z, waist, tights):
     look = cm._LOOKS[code]
     tape, inset, sweep, _ = _PIECES[code]
@@ -41,6 +47,7 @@ def _pattern(code, x, y, z, waist, tights):
         rear = .022 + .107*_step(y-.866,.142)
     width = arch+(rear-arch)*back
     width += inset*_step(y-.86,.085)*(1-.62*back)
+    width -= np.maximum(width-.016,0)*(1-_joined(y))
     # The diagonal facings end in the elastic rather than a second detached
     # strip. Blend the gusset into the inner join before drawing the trim.
     edge = (width-x)*.77
@@ -127,11 +134,12 @@ def lower(code, s, legs, waist):
     # Scallops follow the leg opening, not the waist. Narrow trim on the
     # sides fades into the binding where the two seams meet.
     wave = 275*(y+.26*x)
-    scallop = .0027*np.cos(wave)*_step(depth-.022,.013)
+    joined = _joined(y)
+    scallop = .0027*np.cos(wave)*_step(depth-.022,.013)*joined
     opening = edge+scallop
     outside = np.minimum(opening,depth)
     panel = _step(outside,.002)
-    shadow = _bell(outside+.0025,.0032)*_step(outside+.008,.002)
+    shadow = _bell(outside+.0025,.0032)*_step(outside+.008,.002)*joined
     legs *= (1-.27*shadow)[:,None]
     elastic = _step(tape-depth,.002)
     facing = _step(.017-opening,.003)*(1-elastic)

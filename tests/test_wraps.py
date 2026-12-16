@@ -45,23 +45,18 @@ MARKS = {
 }
 
 
+PALETTE = {'Jnt_C_Hip': 4, 'Jnt_L_Leg1Twist': 1, 'Jnt_R_Leg1Twist': 5}
+
+
 def synthetic_tab(level):
-    """Noncircular, tapered gauge with varying centre and six blend channels."""
+    """Noncircular, tapered gauge with varying centre."""
     h = np.linspace(.79, .965, 36)
     a = -np.pi+(np.arange(96)+.5)*2*np.pi/96
     v = (h[:, None]-.79)/.175
     theta = a[None, :]
     polar = (.108+.020*(1-v)+.008*np.cos(2*theta)
              +.004*np.sin(3*theta+.9*v+.21*level)+.0012*level*np.cos(theta))
-    blend = np.stack((
-        np.broadcast_to(.30+.14*v, polar.shape),
-        .22+.10*np.sin(theta)+.025*v,
-        .18-.076*np.sin(theta)+.03*v,
-        .10+.055*np.cos(theta)+.028*v,
-        .07+.027*np.cos(2*theta)+.014*v,
-        .05-.022*np.cos(2*theta)+.01*v,
-    ), axis=-1)
-    return skirt._Tab(h, a, polar, blend/blend.sum(axis=-1, keepdims=True),
+    return skirt._Tab(h, a, polar, None,
                       .004*np.sin(h*24+.09*level), .004*np.cos(h*23+.07*level))
 
 
@@ -143,7 +138,7 @@ class WrapTests(unittest.TestCase):
             silhouettes, openings = {}, {}
             for code in CODES:
                 with self.subTest(code=code, lod=lv):
-                    pos, normal, uv, tri, slots, weights = veil._wrap(code, lv, tab)
+                    pos, normal, uv, tri, slots, weights = veil._wrap(code, lv, tab, PALETTE)
                     self.assertEqual(tri.shape, (TRIANGLES[lv], 3))
                     self.assertLess(len(tri), PRIOR[lv])
                     self.assertLessEqual(len(tri), ASSEMBLY[lv])
@@ -152,7 +147,8 @@ class WrapTests(unittest.TestCase):
                     self.assertTrue((uv >= 0).all() and (uv <= 1).all())
                     np.testing.assert_allclose(np.linalg.norm(normal, axis=1), 1.)
                     np.testing.assert_allclose(weights.sum(axis=1), 1., atol=2e-7)
-                    self.assertTrue((weights >= 0).all() and (slots < 6).all())
+                    self.assertTrue((weights >= 0).all())
+                    self.assertTrue(np.isin(slots, list(PALETTE.values())).all())
 
                     welded, first, alias = np.unique(pos, axis=0, return_index=True,
                                                       return_inverse=True)
@@ -244,7 +240,7 @@ class WrapTests(unittest.TestCase):
             tab = synthetic_tab(level)
             masks = {}
             for code in CODES:
-                pos, _, _, tri, _, _ = veil._wrap(code, level, tab)
+                pos, _, _, tri, _, _ = veil._wrap(code, level, tab, PALETTE)
                 masks[code] = silhouettes(pos, tri)
             if level == 0:
                 initial = masks

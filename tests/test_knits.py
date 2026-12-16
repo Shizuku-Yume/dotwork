@@ -12,6 +12,7 @@ import hosiery as h
 import pattern_cut
 import surface_colors
 import underlayers
+import make_female_glamour as glamour
 
 
 DAILY = set('025 033 036 039 044 048'.split())
@@ -63,6 +64,10 @@ class KnitTests(unittest.TestCase):
             base = h.shade(code, ground, n).astype(float)
             delta = np.max(abs(rgb-base), axis=1)
             with self.subTest(code=code):
+                if 'CD_'+code in glamour.STOCK_BODIES:
+                    self.assertNotIn('CD_'+code, glamour.BODY_SHOES)
+                    self.assertNotIn('CD_'+code, glamour.DEFAULTS)
+                    continue
                 # A thread remains modulated by the fibre, even at the rim.
                 self.assertTrue(np.all(rgb >= .80*base-1))
                 self.assertTrue(np.all(rgb <= base+.40*base*(1-base/255)+1))

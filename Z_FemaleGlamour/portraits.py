@@ -19,15 +19,26 @@ import make_lightskin as skin
 # Independently sampled midtones and cel shadows. These are painted colours,
 # not the linear-light multipliers in the 3-D appearance table.
 SWATCHES = {
-    '114': '765a56 422a32', '090': '825e52 4a2e2e', '093': '846a6a 4a323a',
-    '002': '826e62 4a3236', '125': 'ae9682 62464a', '145': 'aa9686 62464a',
-    '022': 'a69692 5e4652', '007': 'b28e7e 664246', '033': 'c29a8e 6e4a4e',
-    '098': 'b28e76 664646', '036': 'be927e 6e4646', '039': 'd29e92 7a4a52',
-    '044': 'cea292 764a4e', '037': 'daa28e 7e4a4e', '054': 'd29e92 7a4a52',
-    '048': 'd29e92 7a4a52', '023': 'caaa96 724e52', '049': 'd29e92 7a4a52',
-    '025': 'd6b6aa 7a565e', '113': 'd6b6aa 7a565e', '097': 'eac296 865a52',
-    '100': 'eecec2 8a5e6a', '010': 'e6cab6 865e66', '027': 'f6cab2 8e5e62',
-    '031': 'fad6c6 8e626e',
+    # Spine midtone / shadow / menu midtone. Menu art has its own grade;
+    # its shadow paint is shared with the dialogue sheet.
+    '090': '835f53 4b2c2e 8a5f54',
+    '093': '836b6b 4b333b 8a6b6b', '002': '836c61 4b3236 8a6d61',
+    '125': 'ac9583 634548 b89f8b',
+    '022': 'a49693 5e4651 afa09c', '007': 'b28f7f 664246 bd9785',
+    '033': 'c29b8c 6f494d cda594', '098': 'b3937c 674445 bd9c80',
+    '036': 'be927c 6d4545 c99a80', '039': 'd39f91 794a50 ddaa9a',
+    '044': 'cfa291 754b4f d9aa99', '037': 'dba08e 7d4a4f e2ab97',
+    '054': 'd39f91 794a50 ddaa9a', '048': 'd39f91 794a50 ddaa9a',
+    '023': 'c9a895 734e52 d4b39f', '049': 'd39f91 794a50 ddaa9a',
+    '025': 'd4b6aa 7b575f ddc1b4', '113': 'd8bbab 7b575f dfc3b4',
+    '097': 'e8c295 855a52 eecd9f', '100': 'edcdc2 885f6b f2d6cb',
+    '010': 'e7cbb5 845e64 edd7bf', '027': 'f7cab3 8d5d63 fad4bd',
+    '031': 'f9d5c5 8f626d faded0',
+}
+LATER_SWATCHES = {
+    '033': 'b98e7d 6a4245 c39782', '025': 'ddc1ae 7f5960 e4ccb8',
+    '027': 'f3cbb5 8d5f65 f6d6bf', '031': 'f4d6c6 8a626e f6dbcd',
+    '044': 'd09f90 764a50 d9aa99', '037': 'dba08e 775353 e2ab97',
 }
 
 
@@ -55,43 +66,93 @@ def people():
             after = np.frombuffer(mod,'u1',3,pos).astype('f')
             if not mod[pos+3]:
                 continue
-            head = record - 32 + 64
-            later = bool(ptr(head)) and text(head).startswith('HD_' + code + 'y')
+            # Some third-act appearances (e.g. Fianna) reuse the normal
+            # head ID. The condition list, not a head suffix, selects them.
+            conditions = ptr(record - 32 + 40)
+            later = False
+            if conditions:
+                count, = struct.unpack_from('<H', data, conditions)
+                tokens = ptr(conditions + 8)
+                later = any(text(tokens + 8*i) == '3部' for i in range(count))
             changes.setdefault((code,later),after-before)
     assert set(names.values()) == set(SWATCHES)
     return names, changes
 
 
-def recolour(pixels, code, icon, delta):
-    # Operate on nontransparent texels only. The menu renderer's source art
-    # has slightly warmer highlights than the separated dialogue sheets.
-    mid, shadow = np.frombuffer(bytes.fromhex(SWATCHES[code]), 'u1').reshape(2,3).astype('f')
+def _paint_mask(valid, rgb, paint, icon, code, later):
+    # Seed components with the actual cel paints, not arbitrary colours
+    # between them. Armour, hair and even the doll carried by Jura have
+    # similar browns, but very little of the exact paint in each region.
+    base, shadow, menu = paint
+    mid = menu if icon else base
+    axis = mid - shadow
+    t = ((rgb-shadow) @ axis) / (axis @ axis)
+    residual = rgb - shadow - t[:,None].clip(-.17,1.07)*axis
+    dist = np.sqrt((residual*residual).sum(1))
+    core = np.minimum(((rgb-mid)**2).sum(1), ((rgb-shadow)**2).sum(1)) < (7 if icon else 3)**2
     if icon:
-        mid += np.array([6,5,4]) if code != '114' else 0
-        shadow += [4,3,3]
-    valid = pixels[:,:,3] > (25 if icon else 0)
-    rgb = pixels[valid,:3].astype('f')
-    if not icon:
-        # Spine stores premultiplied colour. Match the same paint on both
-        # sides of a feathered face/jaw seam, regardless of layer opacity.
-        opacity = pixels[valid,3:4].astype('f') / 255
-        rgb /= opacity
-        np.minimum(rgb, 255, out=rgb)
-    axis = mid-shadow
-    t = ((rgb-shadow)*axis).sum(1) / (axis @ axis)
-    error = rgb - shadow - t[:,None].clip(-.12,1.19)*axis
-    dist = np.sqrt((error*error).sum(1))
-    # Reject disconnected warm costume colours unless the region also has
-    # a core matching the measured paint. Keep separate expression pieces.
+        y,x = np.nonzero(valid)
+        core |= (y>=235) & (((rgb-base)**2).sum(1)<64)
+        # Reflected light on the forehead can exceed the menu midtone.
+        # Admit that highlight only on the face, not the gold costume trim.
+        face = (x>95)&(x<240)&(y>65)&(y<215)
+        if code=='093' and later:
+            # The raised shoulder plates repeat the exact cheek paint.
+            # Seed only from the face and neck on this 350px portrait.
+            core &= (x>=110)&(x<205)&(y>=90)&(y<260)
+    else:
+        core |= ((rgb-(shadow-np.array([9,12,12],'f')))**2).sum(1)<16
     mask = np.zeros(valid.shape, bool)
-    mask[valid] = (dist < 23) & (t > -.29) & (t < 1.37)
+    mask[valid] = dist < (12 if icon else 10)
+    if icon:
+        highlight = face & (t>1) & (t<1.24) & (dist<23)
+        mask[valid] |= highlight
     groups, count = nd.label(mask)
     ids = groups[valid]
-    core = (dist < 9) & ((np.abs(t-1)<.18) | (np.abs(t)<.13))
-    area = np.bincount(ids[core], minlength=count+1)
-    area[0] = 0
-    mix = ((24-dist)/12).clip(0,1) * ((t+.29)/.20).clip(0,1) * ((1.37-t)/.22).clip(0,1)
-    mix *= area[ids] >= (4 if icon else 12)
+    area = np.bincount(ids, minlength=count+1)
+    seeds = np.bincount(ids[core], minlength=count+1)
+    seeds[0] = 0
+    selected = (seeds >= (6 if icon else 5)) & (seeds >= area * (.04 if icon else .12))
+    if not icon:
+        # Detached chins, ears and hands use a gradient rather than flat
+        # paint. Do not pick up the doll or the matching armour panels.
+        if code != '002' and not (code=='093' and later):
+            selected |= (seeds>=80) & (seeds>=area*.01)
+        if code=='010':
+            selected |= (seeds>=40) & (seeds>=area*.004) & (area<16000)
+    mask[valid] = selected[ids]
+    # Warm chin gradients and the deepening neck shadow run beyond the
+    # two flat paints. Follow only gradients touching a selected region.
+    warm = residual[:,0] - residual[:,2]
+    ramp = (dist < 25) & (warm > 0) & (residual[:,1] < 6) & (t < 1.05)
+    if icon:
+        ramp &= (t>.45) & (y<240)
+        ramp |= highlight
+    growth = np.zeros_like(mask)
+    growth[valid] = ramp
+    nd.binary_propagation(mask, mask=mask | growth, output=mask)
+    # Blended edge texels may be off-palette. Give them a short feather
+    # without admitting an entire adjacent garment through a mixed pixel.
+    edge = nd.maximum_filter(mask, 5)[valid]
+    return np.where(mask[valid], 1, edge * ((36-dist)/24).clip(0,1))
+
+
+def recolour(pixels, code, icon, delta, later=False):
+    paint = LATER_SWATCHES.get(code, SWATCHES[code]) if later else SWATCHES[code]
+    palette = np.frombuffer(bytes.fromhex(paint), 'u1').reshape(3,3).astype('f')
+    mid = palette[2 if icon else 0]
+    valid = pixels[:,:,3] > 0
+    opacity = pixels[valid,3:4].astype('f') / 255
+    rgb = pixels[valid,:3].astype('f') / opacity
+    np.minimum(rgb, 255, out=rgb)
+    if icon:
+        # A black fade covers the bottom of the 350px icons. Undo it for
+        # matching only; the transfer itself uses the original brightness.
+        fade = 1 - .0036 * np.maximum(0, np.arange(len(valid), dtype='f')-245)
+        sample = rgb / fade[np.nonzero(valid)[0],None]
+    else:
+        sample = rgb
+    mix = _paint_mask(valid, sample, palette, icon, code, later)
     # Keep the original cel shading, coloured bounce light and blush instead
     # of flattening each sprite to a single colour. Dark outlines stay dark.
     # Transfer the installed mod's RGB change at the paint's midtone. Roll
@@ -102,11 +163,9 @@ def recolour(pixels, code, icon, delta):
     room = 255-rgb
     shoulder = np.maximum(lift-room*.60,0)
     lift -= shoulder**2 / np.maximum(1,room*.40+shoulder)
-    if not icon:
-        # Apply only the premultiplied difference to the original texels.
-        # Unselected colours and the artist's alpha ramp remain untouched.
-        lift *= opacity
-        rgb = pixels[valid,:3]
+    # Apply only the premultiplied difference, preserving the jaw seam.
+    lift *= opacity
+    rgb = pixels[valid,:3]
     result = pixels.copy()
     result[valid,:3] = np.rint(rgb + mix[:,None]*lift).clip(0,255).astype('u1')
     return result
@@ -120,15 +179,14 @@ def decode(data, t):
     return Image.frombytes('RGBA',(w,h),blocks,'bcn',(7,'BC7')), blocks
 
 
-def encode(data, t, code, icon, delta, reference=None):
+def encode(data, t, code, icon, delta, reference=None, later=False):
     im, linear = decode(data, t)
     pixels = np.asarray(im)
     if reference is None:
-        result = recolour(pixels, code, icon, delta)
+        result = recolour(pixels, code, icon, delta, later)
     else:
-        # The purple story filter replaces the original colour palette but
-        # preserves the pose. Transfer the aligned normal portrait's light
-        # change, not its hue, so the red eyes and blue lighting survive.
+        # Both the purple filter and the black veil preserve the normal
+        # pose. Transfer only relative light, preserving eyes and lighting.
         base = np.asarray(reference)
         tinted = recolour(base,code,True,delta)
         ratio = (tinted[:,:,:3].astype('f')+1).sum(2)/(base[:,:,:3].astype('f')+1).sum(2)
@@ -169,17 +227,24 @@ def build(output):
     seen = set()
     for p in sorted(face.glob('*/*.bntx.zst')):
         code = p.parent.name[:3]
+        if code in ('114','145'):
+            (output / p.relative_to(g.BASE_ROMFS)).unlink(missing_ok=True)
+            continue
         if code not in SWATCHES:
             continue
         data = bytearray(zstd.decompress(p.read_bytes()))
         t, = g.bntx_find_brtis(data).values()
-        count = encode(data,t,code,False,shift(code,'Later5y' in p.name))
+        later = 'Later5y' in p.name
+        count = encode(data,t,code,False,shift(code,later),later=later)
         print(p.parent.name,count,flush=True)
+        dest = output / p.relative_to(g.BASE_ROMFS)
         if count:
-            dest = output / p.relative_to(g.BASE_ROMFS)
             dest.parent.mkdir(parents=True,exist_ok=True)
             dest.write_bytes(zstd.compress(data))
             seen.add(code)
+        else:
+            # Remove stale overrides when rebuilding onto an older release.
+            dest.unlink(missing_ok=True)
     assert seen == set(SWATCHES)
     cache = {}
     for p in sorted(archives.glob('Face*.arc.zst')):
@@ -189,12 +254,14 @@ def build(output):
             data = bytearray(zstd.decompress(source))
             assert data[:4] == b'SARC' and data.count(b'BNTX') == 1
             entries = g.bntx_find_brtis(data,data.index(b'BNTX'))
-            refs = {fid:decode(data,entries[fid.removesuffix('冥闘士')])[0]
-                    for fid in entries if fid.endswith('冥闘士') and fid.startswith(tuple(names))}
+            refs = {fid:decode(data,entries[fid.removesuffix(suffix)])[0]
+                    for fid in entries for suffix in ('冥闘士','加護')
+                    if fid.endswith(suffix) and fid.startswith(tuple(names))}
             changed = []
             for fid,t in entries.items():
                 code = next((c for prefix,c in names.items() if fid.startswith(prefix)),None)
-                if code and encode(data,t,code,True,shift(code,'３部' in fid),refs.get(fid)):
+                later = fid.endswith('３部')
+                if code and encode(data,t,code,True,shift(code,later),refs.get(fid),later):
                     changed.append(fid)
             print(p.name,len(changed),'untinted:',[k for k in entries if k.startswith(tuple(names)) and k not in changed],flush=True)
             cache[digest] = zstd.compress(data)

@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'Z_FemaleGlamour'))
 import couture_materials as cm
 import daywear
+import make_female_glamour as glamour
 
 FORMAL = set('033 036 044'.split())
 OPEN = cm.ADULT_CODES - FORMAL
@@ -44,6 +45,7 @@ class MaterialTests(unittest.TestCase):
         for line in summary.splitlines()[1:]:
             code, _, minor, tone, *_ = line.split('|')
             self.assertEqual(cm.LIGHTSKIN_RGB[code], tuple(json.loads(tone)), code)
+            self.assertEqual(cm.LIGHTSKIN_RGB[code], tuple(audit[code]['lightskin_rgb']), code)
             self.assertEqual(minor == '1', code in cm.YOUTH_CODES, code)
         self.assertEqual(daywear.CODES, YOUTH)
         self.assertEqual(cm.YOUTH_CODES, frozenset(YOUTH))
@@ -93,6 +95,11 @@ class MaterialTests(unittest.TestCase):
         p = surface([.075 / .125, 0.], [1.204, .866])
         for code in sorted(cm.ADULT_CODES):
             with self.subTest(code=code):
+                if 'CD_'+code in glamour.STOCK_BODIES:
+                    self.assertNotIn('CD_'+code, glamour.PERSONAL)
+                    self.assertNotIn('HD_'+code, glamour.evening.COSMETICS)
+                    self.assertEqual(cm.LIGHTSKIN_RGB[code], (88,69,62) if code.startswith('114') else (128,113,103))
+                    continue
                 look = cm._LOOKS[code]
                 body = cm.shade_adult(code, p, neutral(p))[0]
                 panel = cm.shade_brief(code, p, neutral(p))[1]
