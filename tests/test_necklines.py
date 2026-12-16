@@ -165,8 +165,63 @@ class NecklineTests(unittest.TestCase):
         self.assertGreater(tips[1] - max(tips[0], tips[2]), 25)
 
 
+
+# Explicit cross-family collisions plus every comparison within the four 022s.
+FOCUS = (('027', '049'), ('023y', '113'), ('023y', '027y'), ('024', '091'),
+         *combinations(('022', '022e', '022x', '022y'), 2))
+
+
+def flat_sections():
+    u = np.linspace(-128., 128., 513)
+    return [{code: cut(code, points(u, z)) for code in sorted(CODES)}
+            for z in (95., -95.)]
+
+
+def focus_edges():
+    sections = flat_sections()
+    occupied = {(a,b): (iou,distance,reflected)
+                for a,b,iou,distance,reflected in overlaps()}
+    for a,b in FOCUS:
+        iou,distance,reflected = occupied[tuple(sorted((a,b)))]
+        necks = [shape_gap(face[a][0:1], face[b][0:1]) for face in sections]
+        hems = [shape_gap(face[a][1:2], face[b][1:2]) for face in sections]
+        yield a,b,iou,distance,reflected,*necks,*hems
+
+
+class V7DraftTests(unittest.TestCase):
+    def test_all_56_occupied_cuts_and_independent_hems(self):
+        sections = flat_sections()
+        for a,b,iou,distance,residual in overlaps():
+            with self.subTest(a=a, b=b):
+                self.assertLess(iou, .835)
+                self.assertGreater(residual, 12.)
+                hems = [shape_gap(face[a][1:2], face[b][1:2]) for face in sections]
+                self.assertGreater(np.mean(hems), 7.4)
+                if a[:3] == b[:3]:
+                    self.assertLess(iou, .73)
+                    self.assertGreater(distance, 31.)
+                    self.assertGreater(residual, 23.)
+
+    def test_priority_pairs_differ_in_both_necklines_and_both_hems(self):
+        for a,b,iou,distance,residual,fore,rear,fore_hem,rear_hem in focus_edges():
+            with self.subTest(a=a, b=b):
+                self.assertLess(iou, .72)
+                self.assertGreater(distance, 33.)
+                self.assertGreater(residual, 28.)
+                self.assertGreater(min(fore,rear), 24.)
+                self.assertGreater(min(fore_hem,rear_hem), 13.)
+
+
+def audit_v7():
+    audit()
+    print('priority pair | area IoU | RMS | centred/reflected RMS | '
+          'front/back neckline RMS | front/back hem RMS (mm)')
+    for a,b,iou,raw,reflected,fore,rear,fore_hem,rear_hem in focus_edges():
+        print(f'{a:>4}/{b:<4} {iou:.4%} {raw:.3f} {reflected:.3f} '
+              f'{fore:.3f}/{rear:.3f} {fore_hem:.3f}/{rear_hem:.3f}')
+
 if __name__ == '__main__':
     if sys.argv[1:] == ['--audit']:
-        audit()
+        audit_v7()
     else:
         unittest.main()

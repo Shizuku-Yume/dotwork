@@ -34,8 +34,11 @@ def decorate(code, angle, t, cloth, trim, fold_mm, thread=None):
     wave = np.cos(pleats*a)
     # Use the actual cut for the broad highlights. The finer weave can
     # cross a fold, but no longer paints fictitious full-depth pleats.
-    ridge = np.tanh((fold_mm - fold_mm.mean(axis=1, keepdims=True))/9.)
-    light = (.18*ridge + .035*wave) * (1 - t)
+    # The input is the fitted throw, in mm. Let large shapes keep a broad
+    # satin highlight; put a narrower shadow under each rolled return.
+    ridge = np.tanh((fold_mm - fold_mm.mean(axis=1, keepdims=True))/21.)
+    turn = np.tanh(np.diff(fold_mm, axis=0, prepend=fold_mm[:1])*len(t)/155.)
+    light = (.15*ridge - .07*turn + .025*wave) * (1 - t)
     out = cloth*(1 + light[:, :, None])
     def sew(distance, dye, strength=1.):
         w = np.clip(.5+distance/1.5,0,1)

@@ -1,4 +1,4 @@
-"""Fitted two-piece textiles on the native transparent accessory pass."""
+"""Three garment layers, one transparent draw and one accessory slot."""
 from functools import cache
 from compression import zstd
 
@@ -7,26 +7,56 @@ from PIL import Image
 
 import couture_materials as cm
 from couture_materials import _step, _bell, _mix
+import couture_panels
+import figure
+import garden
+import opera
+import prism
+import skirt_panels
+import winds
 import hosiery
 import pattern_cut
 import underlayers
 import veil
 
 
-# Width of the central inset in mm and the two fabric densities.
+PANELS = opera.PANELS | garden.PANELS | winds.PANELS | prism.PANELS
+BY_MODEL = {'CD_'+code: str(830+i) for i,code in enumerate(
+    ('023q','023y','027','049','049y','090y','092','099','100','113'))}
+_ACCESSORIES = BY_MODEL | skirt_panels.BY_MODEL | veil.BY_MODEL
+
+# Inset path, width in mm, ground opacity on top and bottom. Bindings and
+# raised embroidery are denser than the ground and remain solid at the edge.
 _CUTS = {
-    '023q': ('830', 'wrap',   21, .39, .53),
-    '023y': ('831', 'flame',  10, .28, .38),
-    '027':  ('832', 'lily',   36, .62, .55),
-    '049':  ('833', 'sabre',  14, .27, .34),
-    '049y': ('834', 'tango',  25, .36, .47),
-    '090y': ('835', 'lunar',   9, .33, .40),
-    '092':  ('836', 'sail',   29, .46, .58),
-    '099':  ('837', 'glass',  32, .53, .63),
-    '100':  ('838', 'coil',   35, .52, .60),
-    '113':  ('839', 'plume',  17, .37, .44),
+    '010': ('lily', 29,.46,.39), '021': ('glass',15,.31,.36),
+    '021x': ('sail',34,.50,.28), '022': ('wrap',24,.37,.43),
+    '022e': ('plume',30,.44,.35), '022x': ('lunar',13,.29,.33),
+    '022y': ('tango',18,.33,.27), '023': ('flame',16,.39,.45),
+    '023q': ('wrap',21,.39,.53), '023y': ('flame',10,.28,.38),
+    '024': ('lily',35,.51,.42), '024y': ('coil',14,.35,.32),
+    '025y': ('sail',28,.48,.44), '027': ('lily',36,.49,.41),
+    '027y': ('tango',19,.35,.38), '031': ('plume',24,.39,.34),
+    '031y': ('glass',20,.35,.40), '033y': ('sabre',11,.31,.33),
+    '034': ('coil',23,.32,.38), '034y': ('lily',35,.47,.48),
+    '036y': ('wrap',27,.45,.37), '037': ('plume',32,.48,.51),
+    '037y': ('sail',25,.40,.34), '039y': ('glass',24,.41,.43),
+    '041': ('lily',18,.33,.32), '044y': ('flame',16,.37,.29),
+    '048y': ('lunar',23,.46,.38), '049': ('sabre',14,.27,.34),
+    '049y': ('tango',25,.36,.47), '050': ('sail',22,.33,.41),
+    '050y': ('lunar',16,.39,.31), '052': ('wrap',32,.48,.44),
+    '052y': ('plume',24,.35,.36), '054': ('flame',12,.29,.35),
+    '054y': ('tango',16,.42,.31), '090': ('plume',25,.42,.36),
+    '090y': ('lunar',9,.33,.40), '091': ('wrap',29,.48,.42),
+    '091y': ('lily',17,.36,.35), '092': ('sail',29,.46,.43),
+    '092y': ('glass',21,.34,.35), '093': ('sabre',14,.32,.27),
+    '093y': ('coil',27,.43,.36), '097': ('lunar',22,.37,.43),
+    '097y': ('flame',11,.28,.32), '098': ('tango',20,.41,.35),
+    '099': ('glass',32,.45,.49), '099y': ('sail',21,.36,.32),
+    '100': ('coil',35,.38,.44), '107': ('sabre',14,.30,.32),
+    '107q': ('wrap',24,.36,.39), '113': ('plume',17,.37,.44),
+    '114': ('coil',13,.34,.28), '114y': ('lunar',21,.39,.41),
+    '145': ('sabre',26,.41,.34), '163': ('lily',27,.45,.37),
 }
-BY_MODEL = {'CD_' + code: spec[0] for code, spec in _CUTS.items()}
 
 
 def _inset(cut, x, t):
@@ -56,8 +86,8 @@ def _inset(cut, x, t):
 
 
 def _separate(code, p, normal, cloth, height):
-    """Move textile colour onto the transparent draw, retaining the lining below."""
-    _, cut, width, top_density, low_density = _CUTS[code]
+    """Split the textile from the physical surface under it."""
+    cut, width, top_density, low_density = _CUTS[code]
     top, bottom, waist = pattern_cut.edges(code, p)
     look = cm._LOOKS[code]
     x, y, z = p.T
@@ -69,12 +99,14 @@ def _separate(code, p, normal, cloth, height):
     tape = _step(.008-edge, .006)
     silk = _step(facing, 6.) * _step(z, .056)
     embroidery = _step(height-.25, .4)
-    density = top_density + (1-top_density)*np.maximum(.83*silk, embroidery)
+    density = top_density + (1-top_density)*np.maximum(.30*silk, .60*embroidery)
     alpha = np.maximum(tape, density)
     base = np.broadcast_to(np.asarray(cm.LIGHTSKIN_RGB[code], 'f'), cloth.shape).copy()
     facing_line = _bell(facing, 2.2)
-    base = _mix(base, cm._rgb(look.lining), .68*silk + .25*facing_line)
+    base = _mix(base, cm._rgb(look.lining), .14*silk + .18*facing_line)
     base *= (1-.13*_bell(edge-.006,.005))[:,None]
+    # The turned-back binding has no overlying triangles.
+    base = _mix(base, cloth, tape)
     yarn = _bell(facing-3, 1.65)
     lower = ~upper
     if lower.any():
@@ -92,17 +124,11 @@ def _separate(code, p, normal, cloth, height):
         inset = width - 1000*abs(s.x) + 15*back + 8*np.cos(52*depth)
         lining = _step(inset, 4.)
         cord = _bell(inset, 1.7)
-        # The continuous base carries the softer inner folds; the embroidery
-        # and opaque seam are on the second draw, not printed twice.
-        u = abs(s.x)
-        arc = _bell(depth-.031,.027)*_step(s.z-.016,.045)
-        facing = _bell(u-.53*width*.001,.0045)*arc
-        centre = _bell(u,.0035)*arc
-        body = _mix(leg, cm._rgb(look.lining), (.40+.23*low_density)*lining)
-        body *= (1-.24*centre+.12*facing)[:,None]
+        body = _mix(leg, cm._rgb(look.lining), .14*lining)
         base[lower] = _mix(cloth[lower], body, covered)
-        alpha[lower] = covered*np.maximum(border, low_density + (1-low_density)*np.maximum(.42*lining, cord))
+        alpha[lower] = covered*np.maximum(border, low_density + (1-low_density)*np.maximum(.19*lining, .67*cord))
         yarn[lower] = cord
+    figure.shade(code, p, base, height)
     outer = _mix(cloth.astype('f'), cm._rgb(look.trim), .76*yarn)
     return cm._bytes(base), np.column_stack((cm._bytes(outer), np.rint(255*alpha).astype('u1')))
 
@@ -116,22 +142,49 @@ def separate(code, indices, samples, gutter, rgb, height):
         part = rows[start:start+65536]
         dst = indices[part]
         q = samples[part]
-        rgb[dst],pixels[dst] = _separate(code,q[:,:3],q[:,3:6],rgb[dst],height[dst])
+        relief = height[dst]
+        rgb[dst],pixels[dst] = _separate(code,q[:,:3],q[:,3:6],rgb[dst],relief)
+        height[dst] = relief
     for dst,src in gutter:
         pixels[dst] = pixels[src]
     return Image.fromarray(pixels.reshape(2048,2048,4))
 
 
 @cache
-def _carrier(g):
+def carrier(g):
     donor = zstd.decompress((g.BASE_ROMFS/'Character/CD/023/CD_023.bfres.zst').read_bytes())
-    carrier, inv = g.build_ac024_foot_carrier_template(donor, full_leg=True)
-    names, palette, _ = g.parse_bfres_all_lods(carrier)
-    return carrier,inv,{names[palette[i]]:i for i in inv},veil.material(g)
+    template, inv = g.build_ac024_foot_carrier_template(donor, full_leg=True)
+    tabs, slots = skirt_panels.carrier_tables(g, template, inv)
+    return template, inv, slots, tabs, veil.material(g)
+
+
+def _join(parts):
+    offset = 0
+    faces = []
+    for p,_,_,f,_,_ in parts:
+        faces.append(f + offset)
+        offset += len(p)
+    p,n,uv,i,w = (np.vstack([part[k] for part in parts]) for k in (0,1,2,4,5))
+    return p,n,uv,np.vstack(faces),i,w
 
 
 def write(g, code, buf, chart):
-    carrier,inv,slots,material = _carrier(g)
+    template,inv,slots,tabs,material = carrier(g)
+    key = 'CD_'+code
+    panels = PANELS[code]
+    # The usable donor charts end at v=.593. Keep their gutters and spend
+    # the remaining two quadrants on the skirt and free drapery respectively.
+    atlas = Image.new('RGBA',(1024,1024))
+    atlas.paste(chart.crop((0,0,2048,1280)).resize((1024,512),Image.Resampling.LANCZOS))
+    skirt = None
+    if key in skirt_panels.BY_MODEL:
+        skirt,image = skirt_panels.piece(code,tabs,slots)
+    elif key in veil.BY_MODEL:
+        skirt,image = veil.piece(code,tabs)
+    if skirt is not None:
+        atlas.paste(image.resize((512,512),Image.Resampling.LANCZOS),(0,512))
+    art = couture_panels.chart(panels)
+    atlas.paste(art.resize((512,512),Image.Resampling.LANCZOS),(512,512))
     names,palette,shapes = g.parse_bfres_all_lods(buf)
     dress = next(s for s in shapes if s['name'].endswith('_Dress__Mat_Dress'))
     skin = next(s for s in shapes if s['name'].endswith('_Body__Mat_Body'))
@@ -155,5 +208,11 @@ def write(g, code, buf, chart):
         joints = np.zeros_like(i[v])
         for k in np.unique(i[v][w[v]>0]):
             joints[i[v]==k] = slots[names[palette[k]]]
-        lods.append((pos,n[v],uv[v],tri.reshape(-1,3),joints,w[v]))
-    g.write_skinned_ac_shoe('AC_'+BY_MODEL['CD_'+code],carrier,inv,lods,chart,matb=material)
+        parts = [(pos,n[v],uv[v]*(1.,.8),tri.reshape(-1,3),joints,w[v])]
+        if skirt is not None:
+            p0,n0,u0,f0,i0,w0 = skirt[j]
+            parts.append((p0,n0,u0*.5+(0.,.5),f0,i0,w0))
+        p1,n1,u1,f1,i1,w1 = couture_panels.geometry(panels,j,slots)
+        parts.append((p1,n1,u1*.5+.5,f1,i1,w1))
+        lods.append(_join(parts))
+    g.write_skinned_ac_shoe('AC_'+_ACCESSORIES[key],template,inv,lods,atlas,matb=material)

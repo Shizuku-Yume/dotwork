@@ -126,6 +126,84 @@ class MaterialTests(unittest.TestCase):
                 self.assertEqual(empty.shape, (0, 3))
                 self.assertEqual(empty.dtype, np.uint8)
 
+    @staticmethod
+    def _swatch(code, arc_mm, height_mm, back=False):
+        """Opaque dress RGB at signed arc and height, both measured in mm."""
+        theta = np.asarray(arc_mm) / 125
+        xyz = surface(np.pi - theta if back else theta, np.asarray(height_mm) / 1000)
+        return cm.shade_adult(code, xyz, neutral(xyz)).astype(float)
+
+    def test_wine_revers_lacing_and_fan(self):
+        self.assertEqual(cm._LOOKS['033'].fabric, 'velvet')
+        # Two crossed strands meet, then separate off the centre line.
+        for height in (1052, 1088, 1124):
+            front = self._swatch('033', [0, 20, 0, 20], [height] * 2 + [height + 10] * 2)
+            np.testing.assert_array_equal(front[:, 1] > 100, [True, False, False, True])
+            self.assertLess(self._swatch('033', 0, height, back=True)[0, 1], 50)
+        # The notch cuts into the widening revers. The gilt fan binding
+        # opens towards the hem; folded gores must exist inside it.
+        arc = np.arange(181)
+        lapel = [arc[self._swatch('033', arc, h)[:, 1] > 80][-1] for h in (1250, 1265, 1290)]
+        self.assertLess(lapel[1], lapel[0] - 12)
+        self.assertGreater(lapel[2], lapel[1] + 40)
+        edges = []
+        for height in (970, 822):
+            fan = self._swatch('033', arc, height)
+            edges.append(arc[fan[:, 1] > 80][0])
+            bright = fan[:edges[-1], 0] > 90
+            self.assertEqual(np.count_nonzero(bright[1:] & ~bright[:-1]), 3)
+        self.assertGreater(edges[1], edges[0] * 1.8)
+
+    def test_taro_ribbon_and_tiered_lips(self):
+        # Cream loops and knot, with two separate tails below. No bow on
+        # the reverse, where the scalloped yoke must continue.
+        knot = self._swatch('036', [-49, 0, 49], 1245)
+        self.assertTrue((knot[:, 1] > 160).all())
+        self.assertLess(self._swatch('036', 0, 1245, back=True)[0, 1], 140)
+        tails = self._swatch('036', [-49, 0, 49], 1170)
+        np.testing.assert_array_equal(tails[:, 1] > 175, [True, False, True])
+        # Measure actual flounce crests along two columns, not the palette.
+        heights = np.arange(520, 965)
+        lips = []
+        for arc in (0, 40):
+            bright = self._swatch('036', arc, heights)[:, 1] > 163
+            starts = heights[1:][bright[1:] & ~bright[:-1]]
+            self.assertEqual(len(starts), 4)
+            self.assertGreater(np.diff(starts).min(), 90)
+            lips.append(starts)
+        self.assertTrue((lips[1] - lips[0] > 22).all())
+
+    def test_jade_bias_leaves_and_woven_sash(self):
+        # The bias rises across the front rather than mirroring the two halves.
+        edge = self._swatch('044', [-95, 0, 95, -95, 95], [1080, 1144, 1208, 1208, 1080])
+        np.testing.assert_array_equal(edge[:, 0] > 120, [True, True, True, False, False])
+        leaves = self._swatch('044', [-80, -50, -20, 0, 33], 787)
+        np.testing.assert_array_equal(leaves[:, 0] > 95, [True, False, True, False, True])
+        heights = np.arange(940, 1070)
+        gilt = self._swatch('044', 0, heights)[:, 0] > 115
+        edges = heights[1:][gilt[1:] & ~gilt[:-1]]
+        self.assertEqual(len(edges), 4)
+        self.assertGreater(edges[-1] - edges[0], 95)
+        weave = self._swatch('044', np.arange(-110, 111), 1009)[:, 0] > 95
+        self.assertGreaterEqual(np.count_nonzero(weave[1:] & ~weave[:-1]), 6)
+
+    def test_formal_fold_response_and_wrap(self):
+        levels = np.linspace(.50, 1.38, 301)[:, None]
+        axes = np.arange(5) * np.pi / 2
+        for code in sorted(FORMAL):
+            with self.subTest(code=code):
+                # Across both meridians and side joins, including the bias.
+                left, right = [surface(axes + d, levels) for d in (-1e-6, 1e-6)]
+                np.testing.assert_allclose(cm.shade_adult(code, left, neutral(left)),
+                                           cm.shade_adult(code, right, neutral(right)), atol=1)
+                sample = surface(np.linspace(-np.pi, np.pi, 97), levels)
+                dark, mid, light = [cm.shade_adult(code, sample, neutral(sample, v))
+                                    for v in (26, 140, 232)]
+                self.assertTrue((dark < mid).all() and (mid < light).all())
+                with self.assertRaises(KeyError):
+                    cm._formal(cm._Surface(sample[:1], mid[:1]),
+                               replace(cm._LOOKS[code], motif='unknown'))
+
     def test_skin_and_override(self):
         # Back opening away from the clasp; thigh below the 770 mm tape.
         theta = np.linspace(-.71, .71, 79)

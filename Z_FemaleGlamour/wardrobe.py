@@ -21,6 +21,7 @@ import pattern_cut
 import surface_colors
 import underlayers
 import fitted
+import figure
 import tailoring
 
 CODES = cm.ADULT_CODES | cm.YOUTH_CODES
@@ -119,6 +120,12 @@ def _source(g):
 
 
 @cache
+def _detailed(g):
+    # Subdivide the same anatomical landmarks once for all costume cuts.
+    return [pattern_cut.contours(level,j) for j,level in enumerate(_source(g)[2])]
+
+
+@cache
 def _atlas(g):
     # Build a single sample map, including gutters for mip filtering. Map
     # limbs by the actual donor UV charts, not by height in a T-pose.
@@ -170,8 +177,7 @@ def _maps(g, code):
         if code in tailoring.GLOVES or code in tailoring.SLEEVES:
             hand = (part[:,6]>.5) & (np.abs(xyz[:,0])>.17)
             rgb[take[hand]],height[take[hand]] = tailoring.arm_fabric(code,xyz[hand])
-    if 'CD_'+code in fitted.BY_MODEL:
-        yield 'Lace', fitted.separate(code,indices,samples,gutter,rgb,height)
+    yield 'Lace', fitted.separate(code,indices,samples,gutter,rgb,height)
     for dst,src in gutter:
         rgb[dst] = rgb[src]
         height[dst] = height[src]
@@ -321,13 +327,14 @@ def fit(g,buf,code,bones,palette,shapes,cover):
     for sh in (skin,dress,shadow):
         struct.pack_into('<Q',buf,sh['fshp_off']+0x20,shadow['bone_ptr'])
         struct.pack_into('<H',buf,sh['fshp_off']+0x58,len(inv))
-    levels = _source(g)[2]
+    levels = _detailed(g)
     if code == '022':
         levels = [pattern_cut.single_shoulder(level) for level in levels]
     panels = [tailoring.cut(code,level) for level in levels]
     pattern_cut.layout(buf,skin,dress,panels)
     for j,(level,body,cloth) in enumerate(panels):
         underlayers.shape_lower(code,level,cloth)
+        figure.sculpt(code,level)
         tailoring.fit(code,level[0])
         _pack(g,buf,skin,j,level,body,remap,inv,cover)
         _pack(g,buf,dress,j,level,cloth,remap,inv,cover)

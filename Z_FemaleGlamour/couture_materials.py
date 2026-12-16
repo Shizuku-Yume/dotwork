@@ -134,13 +134,13 @@ _LOOKS = {
                  lining_fabric='patent_wet'),
     '031': _Look('65178c', 'ecc68d', '471062', 'satin', 'sheer_bodysuit', 'cheeky',
                  sheer=.36, mesh='321446', inner='underboob'),
-    '033': _Formal('711129', 'daa563', '2c0e20', 'patent_wet', 'chevron'),
+    '033': _Formal('75142e', 'f1c36e', '360b24', 'velvet', 'chevron'),
     '033y': _Look('801128', 'd68b60', '6a0d22', 'patent_wet', 'harness_corset',
                   accent='crop', lining_fabric='patent_wet'),
     '034': _Look('840e2c', 'db465c', 'a11130', 'satin', 'micro_bra',
                  sheer=.38, mesh='16111d', hem=.81, slit='right',
                  skirt='171422', skirt_fabric='patent_wet'),
-    '036': _Formal('421538', 'edac97', '201227', 'satin', 'bow'),
+    '036': _Formal('60366d', 'fff0cf', '402655', 'silk', 'bow'),
     '036y': _Look('471039', 'f1a68b', '3b113a', 'satin', 'underboob', accent='tie'),
     '037': _Look('461049', 'b57ee2', '3b0f3e', 'satin', 'sheer_bodysuit',
                  sheer=.35, mesh='2a1438', inner='micro_bra'),
@@ -149,7 +149,7 @@ _LOOKS = {
     '039y': _Look('481595', 'cf76f2', '380e66', 'patent_wet', 'deep_sling',
                   lining_fabric='patent_wet'),
     '041': _Look('221534', 'd62652', '8c1230', 'velvet', 'keyhole_open', 'cheeky'),
-    '044': _Formal('075139', '61c895', '161522', 'silk', 'leaf'),
+    '044': _Formal('075a42', 'e7c36c', '08342f', 'silk', 'leaf'),
     '044y': _Look('075944', '171423', '15131c', 'silk', 'micro_bra',
                   garters=False, lining_fabric='patent_wet'),
     '048y': _Look('074333', 'e8b94c', '102927', 'velvet', 'underboob', 'cheeky'),
@@ -484,36 +484,133 @@ def _skirt(s, look, under):
 
 
 def _formal(s, look):
-    """Closed, two-tone ceremonial looks; no skin or transparent layer."""
-    u, y = s.side, s.y
-    x = np.abs(s.x)
+    """Opaque dye on the original dress. All distances use bind-space metres."""
+    u, y, a = s.side, s.y, s.arc / .125
+    front = 1. - s.back
+    ground = _textile(s, look.main, look.fabric)
+    shadow = _textile(s, look.lining, 'silk')
+    thread = _textile(s, look.trim, 'velvet')
+
     if look.motif == 'chevron':
-        # Russet riding coat: folded lapels, paired gilt chevrons and tabs.
-        line = .026 - np.abs(y - 1.137 - .67 * u)
-        line = np.maximum(line, .018 - np.abs(y - .757 - .19*x))
-        piping = _bell(y-.721-.19*x,.005) + _bell(y-1.097-.67*u,.0045)
-    elif look.motif == 'bow':
-        # Plum velvet, scalloped mantle, ribbon and a woven hem border.
-        line = np.minimum(.130 - u, .023 + .32 * u - np.abs(y - 1.217))
-        wave = .475 + .022*np.cos(14*s.arc/.125)
-        line = np.maximum(line, np.maximum(wave-y, (x-.203)*_step(y-.98,.05)-.018))
-        piping = _bell(y-wave-.013,.003) + _bell(x-.386,.003)*_step(y-.92,.02)
-    elif look.motif == 'leaf':
-        # Spruce diagonal facing and pointed leaves on the original tails.
-        line = .037 - np.abs(y - 1.136 - .089 * np.tanh(s.x / .074))
-        branch = y - .79 - .12*x
-        line = np.maximum(line, .018 - np.abs(branch))
-        leaf = np.hypot(np.sin(8*s.arc/.125), (branch-.053)/.038)
-        piping = _bell(leaf-.61,.135) + _bell(y-1.289+.19*x,.0045)
-    else:
-        raise KeyError(look.motif)
-    foundation = _textile(s, look.main, look.fabric)
-    inset = _textile(s, look.lining, 'silk')
-    d = np.maximum(line, .020 - np.abs(y - 1.016))
-    # Feather the woven border across several texels of the native charts.
-    cloth = _mix(foundation, inset, _step(d,.009))
-    braid = np.maximum(.52*piping, .48*_bell(d-.002,.004))
-    return _mix(cloth, _rgb(look.trim), braid)
+        # Velvet cutaway coat. The satin revers turn back into notched points;
+        # the back has a shallow yoke and a single inverted box pleat.
+        rise = y - 1.151
+        edge = .013 + .51 * rise
+        notch = .037 * _bell(y - 1.265, .009)
+        outside = .036 + .95 * rise - notch - 1.78 * np.maximum(y - 1.295, 0.)
+        lapel = np.minimum(u - edge, outside - u)
+        bib = .021 + .16 * np.abs(rise) - u
+        coat = _mix(ground, shadow, _step(np.maximum(bib, edge - u), .010))
+        roll = _bell(u - edge - .010, .013)
+        silk = _textile(s, 'a63248', 'satin') * (.78 + .33 * roll)[:, None]
+        coat = _mix(coat, silk, _step(lapel, .009))
+        braid = .78 * _bell(lapel - .003, .0046)
+        for height in (1.052, 1.088, 1.124):
+            cross = _line(u, np.abs(y - height), 0., 0., .035, .017, .005)
+            braid = np.maximum(braid, .89 * _step(cross, .008))
+        yoke = y - 1.222 - .39 * u
+        back = _mix(ground, shadow, _step(np.maximum(yoke, .015 - u), .010))
+        back_trim = .62 * _bell(yoke, .004) + .21 * _bell(u - .015, .005)
+        coat = _mix(coat, back, s.back)
+        braid = front * braid + s.back * back_trim
+
+        # Seven central gores open from a narrow gather at the waist.
+        flare = np.clip((1.018 - y) / .305, 0., 1.)
+        span = .046 + .118 * flare
+        phase = 7 * np.pi * np.minimum(u / span, 1.)
+        fold = .5 + .5 * np.cos(phase)
+        hem = y - .748 - .046 * np.sin(a)**2 + .007 * fold
+        fan = _mix(shadow, ground, .13 + .87 * fold)
+        fan = _mix(fan, thread, .28 * _bell(fold - .84, .18) * flare)
+        fan = _mix(ground, fan, _step(span - u, .011))
+        lower = _mix(shadow, ground, .42 * np.sin(8 * a)**2)
+        fan = _mix(fan, lower, _step(.017 - hem, .012))
+        border = .72 * _bell(hem - .017, .005) + .40 * _bell(hem + .003, .005)
+        border = np.maximum(border, .70 * _bell(span - u, .005) * _step(hem - .014, .010))
+        join = _step(1.016 - y, .009)
+        cloth = _mix(coat, fan, join)
+        braid = np.maximum(braid * (1. - join) + border * join, .66 * _bell(y - 1.016, .004))
+        return _mix(cloth, thread, braid)
+
+    if look.motif == 'bow':
+        # Alternating tuck and gathered lip on each flounce. The higher
+        # layer casts a soft shadow over the one below, not a stripe fill.
+        lilac = _textile(s, 'b68fd2', 'silk')
+        drape = _bell(y - 1.026 + .044 * np.sin(a)**2, .026)
+        cloth = _mix(ground, shadow, .73 * drape)
+        for height, scallops, drop, tilt in (
+            (.570, 12, .029, .011), (.705, 10, .028, -.014),
+            (.814, 8, .021, .022), (.935, 7, .018, -.019),
+            (1.148, 9, .014, .060), (1.222, 8, .015, .058),
+        ):
+            phase = scallops * a
+            lip = height + tilt * np.sin(a)**2 - drop * np.cos(phase)
+            d = y - lip
+            tuck = .5 + .5 * np.cos(3 * phase + 9 * d)
+            gather = _bell(d - .024, .040)
+            cloth = _mix(cloth, shadow, .74 * _bell(d + .009, .012))
+            cloth = _mix(cloth, lilac, gather * (.27 + .60 * tuck) * _step(d, .010))
+            piping = .76 * _bell(d - .003, .0058) + .36 * _bell(d - .018, .0048)
+            cloth = _mix(cloth, thread, piping)
+        # A cream silk bow with pinched loops, forked tails and a raised knot.
+        h = y - 1.247
+        tail = u - .012 + .39 * h - .009 * np.sin(44 * h)
+        split = np.minimum(-h, h + .137 - .013 * _bell(tail, .009))
+        tails = np.minimum(.019 - np.abs(tail), split)
+        loops = np.minimum(.011 + .46 * u - np.abs(h - .12 * u),
+                           .083 - u - 4. * h**2)
+        knot = .019 - np.hypot(1.28 * u, h)
+        outline = np.maximum(np.maximum(tails, loops), knot)
+        cloth = _mix(cloth, shadow, .70 * front * _bell(outline, .009))
+        crease = _bell(h - .04 * u, .005 + .10 * u)
+        relief = .32 * crease + .18 * _bell(h - .32 * u, .0038)
+        relief = np.maximum(.27 * _bell(tail + .009, .006) * _step(tails, .006), relief)
+        relief = relief * _step(-knot, .006) + .35 * _bell(knot, .0045)
+        bow = _mix(thread, ground, relief)
+        return _mix(cloth, bow, front * _step(outline, .008))
+
+    if look.motif == 'leaf':
+        # The crossover is continuous at both sides, with the underfold
+        # visible only above the bias edge. A falling vine repeats below.
+        x = np.copysign(u, s.x)
+        sweep = np.sin(x / .125)
+        slope = np.cos(x / .125) / .125
+        facing = y - 1.144 - .093 * sweep
+        jade = _textile(s, '218467', 'silk')
+        cloth = _mix(ground, shadow, .68 * _step(facing, .012))
+        cloth = _mix(cloth, jade, _step(.025 - np.abs(facing + .035), .010))
+        fluting = np.sin(9 * a + 1.6 * np.sin(2 * a) * np.cos(7 * y))**2
+        cloth = _mix(cloth, jade, .41 * fluting * _step(.965 - y, .11))
+        trim = .73 * _bell(facing, .007) + .40 * _bell(facing + .060, .006)
+        cloth = _mix(cloth, thread, trim)
+        # Staggered pairs of tapered leaves grow from the same curved stem.
+        floss = _textile(s, '8cce98', 'silk')
+        vine = _step(.166 - u, .035)
+        for stem, gradient in ((facing - .043, .093 * slope),
+                               (y - .779 + .053 * sweep, -.053 * slope)):
+            cloth = _mix(cloth, thread, .62 * vine * _bell(stem, .0065))
+            for sign in (-1, 1):
+                t = sign * stem / .040
+                axis = x + gradient * stem * .65 - .027 * t - .016 * sign
+                offset = (axis + .035) % .070 - .035
+                blade = .012 * np.sin(np.pi * np.clip(t, 0., 1.)) - np.abs(offset)
+                leaf = _step(blade, .013) * _step(np.minimum(t, 1. - t), .30)
+                vein = .72 * _bell(offset, .0056)
+                cloth = _mix(cloth, _mix(floss, thread, vein), leaf * vine)
+        # Broad woven sash: counter-running satin diagonals meet between
+        # double gilt selvages. Leave the garment's native shading intact.
+        belt = y - 1.009 + .014 * np.sin(a)**2
+        warp = np.cos(20 * a) - np.cos(91 * belt)
+        weave = _bell(warp, .73)
+        band = _mix(shadow, jade, .18 + .62 * weave)
+        brocade = .58 * _bell(np.abs(warp) - 2., .47) * _step(.034 - np.abs(belt), .017)
+        band = _mix(band, thread, brocade)
+        selvage = .76 * _bell(np.abs(belt) - .050, .0072)
+        selvage += .43 * _bell(np.abs(belt) - .033, .0062)
+        band = _mix(band, thread, selvage)
+        return _mix(cloth, band, _step(.060 - np.abs(belt), .016))
+
+    raise KeyError(look.motif)
 
 
 def _bytes(colors):

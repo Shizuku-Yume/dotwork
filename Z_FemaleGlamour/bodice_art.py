@@ -1,4 +1,4 @@
-"""Opaque, position-only embroidery for the cloth panels (+Y up, +Z front).
+"""Opaque upper cloth: sewn pieces, woven fields and stitches in bind space.
 
 All drafting distances below are in mm. The caller owns the cut, including
 which samples belong to the cloth. No atlas, normals or per-tile statistics.
@@ -70,6 +70,68 @@ _DESIGNS = {
 }
 CODES = frozenset(_DESIGNS)
 _HALF = np.pi * 125.0
+
+# Per edition: the front and back each specify the sewn construction, the two
+# cloth weaves, embroidery path and signed placement on the cut.
+_TAILORING = {
+    '010': (('scallops', 'satin', 'dobby', 'petals', -0.08), ('stepturned', 'crepe', 'faille', 'seeds', 0.19)),
+    '021': (('lancet', 'satin', 'twill', 'tracery', 0.0), ('pavilion', 'slub', 'jacquard', 'reeds', -0.2)),
+    '021x': (('fold', 'plisse', 'satin', 'chevrons', 0.24), ('cowl', 'faille', 'slub', 'lattice', 0.21)),
+    '022': (('blade', 'twill', 'duchesse', 'fans', -0.18), ('cascade', 'satin', 'plisse', 'stars', 0.19)),
+    '022e': (('coronet', 'faille', 'jacquard', 'seeds', 0.0), ('trough', 'gauze', 'duchesse', 'fans', 0.02)),
+    '022x': (('lancet', 'duchesse', 'crepe', 'spines', -0.08), ('petals', 'dobby', 'plisse', 'reeds', -0.03)),
+    '022y': (('cross', 'slub', 'satin', 'rails', 0.19), ('tails', 'faille', 'jacquard', 'chevrons', -0.14)),
+    '023': (('fan', 'plisse', 'slub', 'fans', -0.19), ('basque', 'twill', 'jacquard', 'petals', 0.11)),
+    '023q': (('foldback', 'satin', 'dobby', 'reeds', 0.16), ('stairs', 'duchesse', 'satin', 'lattice', -0.09)),
+    '023y': (('stairs', 'faille', 'satin', 'tracery', -0.22), ('cascade', 'slub', 'jacquard', 'drops', 0.32)),
+    '024': (('kimono', 'twill', 'slub', 'vines', -0.23), ('slit', 'gauze', 'crepe', 'petals', 0.33)),
+    '024y': (('lapels', 'duchesse', 'plisse', 'drops', 0.17), ('fold', 'slub', 'faille', 'chevrons', -0.23)),
+    '025y': (('facet', 'dobby', 'satin', 'spines', 0.17), ('basque', 'faille', 'gauze', 'lattice', -0.18)),
+    '027': (('basque', 'gauze', 'satin', 'reeds', -0.04), ('slit', 'crepe', 'plisse', 'fans', -0.06)),
+    '027y': (('petals', 'crepe', 'jacquard', 'petals', 0.03), ('pavilion', 'satin', 'twill', 'vines', -0.27)),
+    '031': (('pavilion', 'faille', 'duchesse', 'rails', 0.06), ('swallow', 'gauze', 'satin', 'seeds', 0.0)),
+    '031y': (('tulip', 'plisse', 'jacquard', 'vines', 0.26), ('cascade', 'crepe', 'satin', 'petals', -0.26)),
+    '033y': (('lapels', 'twill', 'duchesse', 'rails', -0.07), ('tails', 'faille', 'satin', 'seeds', 0.02)),
+    '034': (('lancet', 'faille', 'duchesse', 'chevrons', -0.24), ('ribs', 'slub', 'twill', 'rails', 0.2)),
+    '034y': (('stairs', 'satin', 'faille', 'stars', 0.11), ('sailor', 'gauze', 'jacquard', 'lattice', -0.24)),
+    '036y': (('fold', 'duchesse', 'crepe', 'spines', -0.03), ('tabard', 'slub', 'satin', 'rails', 0.18)),
+    '037': (('arch', 'gauze', 'satin', 'petals', 0.0), ('heartline', 'twill', 'slub', 'drops', 0.22)),
+    '037y': (('swallow', 'slub', 'faille', 'reeds', -0.19), ('basque', 'plisse', 'jacquard', 'spines', -0.13)),
+    '039y': (('clerestory', 'crepe', 'jacquard', 'tracery', 0.02), ('coronet', 'plisse', 'satin', 'fans', -0.07)),
+    '041': (('fan', 'gauze', 'satin', 'spines', 0.02), ('kimono', 'gauze', 'faille', 'vines', 0.13)),
+    '044y': (('planes', 'twill', 'slub', 'lattice', 0.25), ('ribs', 'jacquard', 'crepe', 'chevrons', -0.17)),
+    '048y': (('petals', 'satin', 'gauze', 'vines', -0.12), ('lancet', 'plisse', 'slub', 'reeds', 0.12)),
+    '049': (('ribs', 'duchesse', 'twill', 'lattice', 0.03), ('blade', 'satin', 'jacquard', 'chevrons', -0.3)),
+    '049y': (('blade', 'faille', 'plisse', 'drops', 0.31), ('stairs', 'duchesse', 'satin', 'spines', 0.18)),
+    '050': (('wave', 'satin', 'plisse', 'drops', 0.18), ('cowl', 'crepe', 'gauze', 'reeds', -0.12)),
+    '050y': (('stairs', 'faille', 'slub', 'rails', -0.11), ('coronet', 'satin', 'twill', 'seeds', 0.04)),
+    '052': (('snowcap', 'duchesse', 'gauze', 'seeds', -0.06), ('snowcap', 'satin', 'crepe', 'spines', -0.08)),
+    '052y': (('tails', 'slub', 'dobby', 'stars', 0.15), ('stairs', 'faille', 'satin', 'chevrons', -0.21)),
+    '054': (('arch', 'crepe', 'duchesse', 'drops', -0.18), ('waterfall', 'satin', 'slub', 'vines', 0.29)),
+    '054y': (('fan', 'plisse', 'jacquard', 'spines', 0.22), ('petals', 'faille', 'twill', 'tassels', -0.27)),
+    '090': (('petals', 'jacquard', 'satin', 'seeds', 0.13), ('coronet', 'twill', 'slub', 'chevrons', 0.23)),
+    '090y': (('blade', 'twill', 'gauze', 'stars', -0.3), ('basque', 'crepe', 'satin', 'spines', 0.15)),
+    '091': (('heartline', 'satin', 'duchesse', 'petals', 0.09), ('pavilion', 'brocade', 'satin', 'rails', -0.09)),
+    '091y': (('wave', 'faille', 'crepe', 'petals', 0.29), ('tails', 'plisse', 'slub', 'reeds', -0.06)),
+    '092': (('sailor', 'slub', 'satin', 'basting', -0.07), ('kimono', 'faille', 'twill', 'lattice', -0.28)),
+    '092y': (('kimono', 'duchesse', 'faille', 'chevrons', 0.13), ('planes', 'slub', 'gauze', 'drops', -0.13)),
+    '093': (('scallops', 'jacquard', 'faille', 'seeds', -0.22), ('wave', 'crepe', 'plisse', 'petals', 0.17)),
+    '093y': (('cascade', 'duchesse', 'crepe', 'petals', 0.27), ('oval', 'brocade', 'plisse', 'vines', -0.22)),
+    '097': (('quill', 'duchesse', 'slub', 'reeds', -0.24), ('fold', 'faille', 'satin', 'spines', 0.26)),
+    '097y': (('tailored', 'twill', 'faille', 'chevrons', -0.12), ('clerestory', 'jacquard', 'satin', 'petals', -0.2)),
+    '098': (('tails', 'faille', 'duchesse', 'stars', 0.22), ('stairs', 'crepe', 'slub', 'rails', 0.27)),
+    '099': (('tabard', 'gauze', 'slub', 'tracery', -0.1), ('lancet', 'satin', 'dobby', 'spines', -0.29)),
+    '099y': (('fold', 'satin', 'twill', 'lattice', -0.28), ('basque', 'faille', 'jacquard', 'seeds', 0.31)),
+    '100': (('switchback', 'duchesse', 'crepe', 'vines', 0.12), ('foldback', 'plisse', 'twill', 'stars', 0.31)),
+    '107': (('kimono', 'satin', 'plisse', 'fans', -0.09), ('petals', 'dobby', 'satin', 'tassels', 0.31)),
+    '107q': (('tails', 'jacquard', 'satin', 'spines', 0.04), ('arch', 'crepe', 'gauze', 'vines', 0.12)),
+    '113': (('pavilion', 'twill', 'plisse', 'lattice', 0.24), ('facet', 'jacquard', 'slub', 'stars', -0.32)),
+    '114': (('lapels', 'plisse', 'crepe', 'chevrons', -0.01), ('blade', 'twill', 'satin', 'rails', 0.32)),
+    '114y': (('stairs', 'slub', 'satin', 'rails', 0.25), ('basque', 'faille', 'plisse', 'fans', -0.25)),
+    '145': (('cascade', 'twill', 'duchesse', 'tracery', -0.32), ('tails', 'slub', 'jacquard', 'chevrons', 0.26)),
+    '163': (('coronet', 'jacquard', 'faille', 'stars', 0.18), ('wave', 'brocade', 'satin', 'reeds', -0.29)),
+}
+
 
 
 def _rgb(hexcode):
@@ -246,36 +308,6 @@ def _moon(p):
         p.sew(_diamond(np.abs(x) - 72 - 12*i, y - 4*i, 5 - .7*i), p.metal)
 
 
-def _feather(p, ax, ay, bx, by, width):
-    x, y = np.abs(p.x), p.y
-    shaft = _segment(x, y, ax, ay, bx, by, 1.3)
-    vane = _leaf(x, y, ax, ay, bx, by, width, 2)
-    p.sew(vane, p.silk)
-    # Slant barbs toward the tip; carve only into the vane.
-    for t in (.24, .40, .56, .72):
-        cx, cy = ax + t*(bx - ax), ay + t*(by - ay)
-        barbs = _segment(x, y, cx, cy, cx + 22, cy - 6, 1.2)
-        barbs = np.maximum(barbs, _segment(x, y, cx, cy, cx - 8, cy + 23, 1.2))
-        p.sew(np.minimum(barbs, vane), p.ink, .86)
-    p.sew(shaft, p.metal)
-
-
-def _bow(p, plumes):
-    if plumes:
-        return _ribbon(p)
-    x, y, k = np.abs(p.x), p.y, p.cut
-    tail = np.minimum(12 - np.abs(x - 8 + .44*y - 5*_ridge(y + 40, 15)),
-                      np.minimum(2 - y, y + 55 + 5*k + .6*np.abs(x - 31)))
-    p.applique(tail, p.silk, p.ink)
-    p.sew(_stroke(tail - 4, 1.15), p.metal, .8)
-    loop = np.minimum(56 + 5*k - np.hypot(x, y - 8),
-                      4 + .46*x - np.abs(y - .17*x))
-    p.applique(loop, p.silk, p.metal)
-    p.sew(_leaf(x, y, 8, 0, 48 + 4*k, 11, 7, 2), p.ink, .88)
-    p.sew(_leaf(x, y, 8, -5, 44, -4, 2, -2), p.metal)
-    p.gem(p.x, y, 11)
-
-
 def _quill(p, tip, rise, bend, width):
     """Pearl silk: barbs sweep along a bowed rachis, fading at the tip."""
     t = (p.x - 8) / (tip - 8)
@@ -335,29 +367,6 @@ def _ribbon(p):
     p.sew(knot, p.metal, .64*_ridge(wrap + 1.5, .89)*_ridge(y - 1, 2.9))
 
 
-def _laurel(p):
-    x, y, k = np.abs(p.x), p.y, p.cut
-    for i in range(4):
-        ax, ay = 9 + 12*i, -44 + 21*i
-        bx, by = ax + 38 + 4*k, ay + 15 + 3*i
-        leaf = _leaf(x, y, ax, ay, bx, by, 8, -3.)
-        p.applique(leaf, p.silk, p.metal)
-        p.sew(_segment(x, y, ax, ay, bx - 10, by - 7), p.ink)
-        p.sew(_leaf(x, y, ax, ay, ax - 6, ay + 34, 5, 3), p.silk)
-    p.sew(_segment(x, y, 0, -60, 58, 41), p.metal)
-    p.gem(p.x, y + 14, 11)
-
-
-def _crest(p):
-    x, y, k = np.abs(p.x), p.y, p.cut
-    p.applique(_diamond(x, y, 39 + 3*k), p.ink, p.metal)
-    p.sew(_stroke(_diamond(x, y, 29)), p.silk)
-    for i in range(3):
-        p.sew(_segment(x, y, 38 + 8*k, -12 - 10*i, 92 - 11*i, 31 - 12*i),
-              p.metal if i == 0 else p.silk)
-    p.gem(p.x, y, 14)
-
-
 def _royal(p):
     """Crowned escutcheon. Work in local distances, not raster steps."""
     x, y, k = np.abs(p.x), p.y, p.cut
@@ -406,48 +415,212 @@ def _royal(p):
     p.sew(_diamond(x, y + 24.5, 1.95), p.metal)
 
 
-def _fan(p):
-    x, y, k = np.abs(p.x), p.y, p.cut
-    for i in range(4):
-        bx, by = 18 + 21*i, 51 - (5 + k)*i*i
-        p.applique(_leaf(x, y, 0, -35, bx, by, 8 + k, 6), p.silk, p.metal)
-        p.sew(_segment(x, y, bx - 3, by - 4, bx - 10, by - 17), p.ink)
-    p.gem(p.x, y + 34, 10)
-
-
-def _plume(p):
-    _feather(p, 0, -35, 73 + 6*p.cut, 54, 16)
-    _feather(p, 6, -42, 99, 7 - 7*p.cut, 10)
-    p.gem(p.x, p.y + 28, 10)
-
-
-_FRONT = {
+_APPLIQUES = {
     'masque': _masque, 'moon': _moon, 'iris': _iris, 'lace': _lace,
-    'bow': lambda p: _bow(p, False), 'ribbon': lambda p: _bow(p, True),
-    'royal': _royal,
+    'ribbon': _ribbon, 'royal': _royal,
     'bud': lambda p: _flower(p, True), 'rose': lambda p: _flower(p, False),
-    'laurel': _laurel, 'fan': _fan, 'crest': _crest, 'plume': _plume,
 }
 
 
-def _back(p):
-    """A scalloped yoke, split tails and a jewelled fastening."""
-    x, y, k = np.abs(p.x), p.y, p.cut
-    inside = y - 3 - (35 + 4*k) * (1 - _ridge(x, 56 + 9*k)) - 100*(x/125)**4
-    p.sew(inside, p.ink, .55)
-    p.sew(_stroke(inside), p.silk)
-    p.sew(_stroke(inside - 6, 1.1), p.metal)
-    p.sew(_segment(x, y, 0, 4, 0, -85, 3), p.ink)
-    p.sew(_segment(x, y, 4, -5, 4, -84, 1.1), p.silk)
-    plume = _leaf(x, y, 4, -5, 54 + 8*k, -42, 7, 7)
-    p.applique(plume, p.silk, p.metal)
-    p.sew(_leaf(x, y, 5, 5, 37, 30, 5, 4), p.metal)
-    p.gem(p.x, y, 9)
-    for drop in (25, 45, 65):
-        p.sew(_diamond(x, y + drop, 4), p.metal)
+def _pieces(kind, u, t, bias):
+    """Two cloth joins in the unfolded piece, positive towards the inlay."""
+    x = u/125.-bias
+    arch = 4*t*(1-t)
+    if kind == 'scallops':
+        return .67-abs(x+.09*np.cos(8*t)), t-.34-.13*np.cos(14*x)
+    if kind == 'lancet':
+        return .55-.39*t-abs(x), t-.31-.56*abs(x-.06)
+    if kind == 'fold':
+        return x-.95*(t-.45)+.18*arch, -x-.66*(t-.65)-.19
+    if kind == 'slit':
+        return .21+.45*abs(t-.78)-abs(x), t-.63+.38*np.maximum(abs(x)-.17, 0.)
+    if kind == 'blade':
+        return x-.96*(t-.46)+.16, .08-x-.24*t
+    if kind == 'cascade':
+        return t-.69+.55*x-.17*x*x, t-.33-.54*x+.20*np.cos(3*x)
+    if kind == 'coronet':
+        return t-.56-.12*np.cos(8.6*x), .69-.24*arch-abs(x+.10*t)
+    if kind == 'petals':
+        right = 1-np.hypot((x-.37-.11*t)/.48, (t-.41+.22*x)/.56)
+        left = 1-np.hypot((x+.34+.15*t)/.48, (t-.50-.24*x)/.63)
+        return right, left
+    if kind == 'cross':
+        return x+.77*(t-.50)+.15, -x+.75*(t-.51)+.11
+    if kind == 'tails':
+        return t-.27-.68*abs(abs(x)-.39), .73-abs(x+.11-.26*t)
+    if kind == 'fan':
+        return x-(t-.12)*.97+.30, -x-(t-.20)*1.14+.48
+    if kind == 'basque':
+        return t-.63+.69*abs(x-.08), .37+.11*t-abs(x)
+    if kind == 'stairs':
+        step = .46+.13*np.tanh((x-.18)*13)-.14*np.tanh((x+.47)*14)
+        return t-step, x+.52*np.tanh((t-.64)*14)+.25
+    if kind == 'kimono':
+        return x+1.04*(t-.52)+.13, -x+.38*(t-.59)-.21
+    if kind == 'lapels':
+        lip = abs(x)-(.91-.91*t+.10*np.sin(7*t))
+        return lip, t-.51-.33*abs(x+.18)
+    if kind == 'pavilion':
+        return t-.72+.32*x*x, .36+.19*arch-abs(x+.07*t)
+    if kind == 'ribs':
+        return .30+.13*(1-arch)-abs(x), .77-.24*arch-abs(x-.06)
+    if kind == 'arch':
+        return t-.46-.25*x*x, t-.76+.28*np.hypot(x,.19)
+    if kind == 'wave':
+        return t-.38-.16*np.sin(4.8*x+.4), x+.32*np.sin(4.3*(t-.61))-.11
+    if kind == 'tailored':
+        return .31+.28*t-abs(x), t-.56-.40*x-.12*np.cos(6*x)
+    if kind == 'tabard':
+        return .29+.19*t-abs(x), t-.33+.42*np.maximum(abs(x)-.28,0.)
+    if kind == 'swallow':
+        return t-.59-.80*abs(x-.08)+.50*x*x, x+.45*np.cos(4.8*t)-.12
+    if kind == 'sailor':
+        rail = t-.66-.28*np.minimum(abs(x),.44)
+        return rail, .25+.23*t-abs(x+.13)
+    if kind == 'facet':
+        point = .52-.52*abs(t-.58)-abs(x-.37*(t-.40))
+        return point, t-.60+.59*abs(x+.14)
+    if kind == 'foldback':
+        return -.63+x+.92*arch, t-.72+.43*np.cos(3.5*x)
+    if kind == 'switchback':
+        return x+.31-.67*np.tanh((t-.54)*8), t-.36-.37*abs(x+.19)
+    if kind == 'planes':
+        return x+.21+1.03*(t-.47), t-.65-.42*x+.19*abs(x+.33)
+    if kind == 'clerestory':
+        crown = .53-.26*abs(t-.64)-abs(x)
+        return crown, t-.49+1.17*abs(abs(x)-.36)
+    if kind == 'heartline':
+        return t-.51-.56*abs(x)+.68*x*x, .63-.49*t-abs(x)
+    if kind == 'snowcap':
+        shelf = .68-.18*np.cos(5.9*x)+.055*np.cos(19*x)
+        return t-shelf, t-.26-.13*np.cos(11*x)
+    if kind == 'tulip':
+        cup = 1-np.hypot((x-.30+.57*t)/.63,(t-.43-.31*x)/.70)
+        return cup, t-.67-.26*x
+    if kind == 'quill':
+        stem = x-.42+.78*t
+        return .21+.28*arch-abs(stem), t-.38-.57*x*x
+    if kind == 'stepturned':
+        return .51+ .15*np.tanh(11*(x-.32))+.13*np.tanh(13*(x+.33))-t, .34-.56*t-x
+    if kind == 'oval':
+        return 1-np.hypot((x-.26*t)/.67, (t-.69)/.43), x+.32*t-.46
+    if kind == 'trough':
+        return t-.33-.43*x*x, t-.76+.22*np.cos(4.9*x)
+    if kind == 'cowl':
+        return t-.47-.38*np.sqrt(x*x+.034), t-.72-.30*x-.14*x*x
+    if kind == 'waterfall':
+        return t-.28+.79*x-.20*x*x, t-.57+.69*x+.16*x*x
+    raise KeyError(kind)
 
 
-def _sample(design, xyz, top, bottom):
+def _grain(kind, x, y):
+    """Natural yarn pitches in millimetres of the physical panel."""
+    if kind == 'satin':
+        return .50+.34*np.cos(.095*x+.038*y)+.095*np.cos(.84*x+.21*y)
+    if kind == 'duchesse':
+        return .45+.43*_ridge(np.sin(.13*x-.054*y), .36)
+    if kind == 'faille':
+        return .51+.31*np.cos(.78*y+.021*x)+.11*np.cos(1.56*y+.09*x)
+    if kind == 'twill':
+        return .49+.32*np.cos(.51*x-.67*y)+.09*np.sin(1.02*x-1.34*y)
+    if kind == 'dobby':
+        return .42+.43*_ridge(np.sin(.23*x)*np.sin(.29*y), .27)
+    if kind == 'gauze':
+        return .27+.32*_ridge(np.sin(.45*x+.33*y), .29)+.26*_ridge(np.sin(.45*x-.33*y), .25)
+    if kind == 'crepe':
+        return .48+.19*np.sin(.53*x+.77*y)*np.cos(.62*x-.62*y)+.17*np.cos(1.31*x+.37*y)
+    if kind == 'jacquard':
+        return .38+.48*_ridge(np.cos(.25*x+.18*y)+np.cos(.25*x-.18*y)-.46,.50)
+    if kind == 'plisse':
+        return .46+.34*np.cos(.37*x+.16*y)+.11*np.cos(.74*x+.32*y-1.3)
+    if kind == 'slub':
+        return .40+.41*_ridge(np.sin(.65*x+.29*np.sin(.26*y)),.30)+.10*np.cos(.29*y)
+    if kind == 'brocade':
+        return .27+.55*_ridge(np.cos(.31*x)+np.sin(.39*y)-.80,.64)
+    raise KeyError(kind)
+
+
+def _embroidery(kind, x, t):
+    """Couched thread paths, not metallic hardware or textured silhouettes."""
+    if kind == 'petals':
+        r = np.hypot(x, (t-.49)*2.0)
+        return _ridge(r-.49-.16*np.cos(5*np.arctan2(x,t-.49)), .027)
+    if kind == 'fans':
+        ray = np.arctan2(x,(.77-t)*1.9)
+        r = np.hypot(x,(.77-t)*1.9)
+        ribs = _ridge(np.sin(7*ray)*r,.020)*_cover(.75-r,.045)
+        curl = _ridge(r-.76-.036*np.cos(9*ray),.022)
+        return np.maximum(ribs,curl)*_cover(.76-t,.08)
+    if kind == 'chevrons':
+        return np.maximum.reduce([_ridge(t-b-.37*abs(x+.07),.015) for b in (.17,.35,.54)])
+    if kind == 'lattice':
+        diagonal = np.minimum(abs(np.sin(9*x-13*t)),abs(np.sin(9*x+13*t)))
+        return _ridge(diagonal,.18)*_cover(.86-abs(x),.10)
+    if kind == 'reeds':
+        sweep = x+.26*np.sin(2.9*t)-.31*t
+        return _ridge(np.sin(17*sweep),.18)*_ridge(t-.53,.30)*_cover(.86-abs(x),.12)
+    if kind == 'seeds':
+        node = np.hypot(np.sin(13*x),np.sin(18*t+2.5*np.cos(3*x)))
+        return _ridge(node,.25)
+    if kind == 'tracery':
+        return np.maximum(_ridge(t-.73+.70*abs(x),.017),
+                          _ridge(t-.61+.46*abs(x),.015))
+    if kind == 'vines':
+        stem = x-.30*np.sin(6*t+1.2)
+        branch = _ridge(stem-.13*np.sin(32*t),.022)
+        return np.maximum(_ridge(stem,.016),branch)*_ridge(t-.54,.36)
+    if kind == 'stars':
+        local = .31*np.sin(4.75*x)+.50
+        return _ridge(abs(np.sin(13*x))+5.5*abs(t-local),.34)
+    if kind == 'spines':
+        stem = x+.39*(t-.18)
+        return np.maximum(_ridge(stem,.020),
+                          _ridge(np.sin(17*(t-.55*abs(stem))),.14)
+                          *_cover(.39-abs(stem),.036))*_ridge(t-.55,.34)
+    if kind == 'drops':
+        r = np.hypot((x+.41*(t-.55))*1.30,(t-.48)*2.35)
+        return np.maximum(_ridge(r-.49,.025), .72*_ridge(r-.63,.016))
+    if kind == 'rails':
+        return _ridge(np.sin(22*(t+.16*x-.09*x*x)),.18)*_cover(.98-abs(x),.075)
+    if kind == 'basting':
+        return _ridge(np.sin(11*x),.23)*_ridge(t-.53+.16*x,.037)
+    if kind == 'tassels':
+        falls = np.hypot(np.sin(10.6*x),4.8*(t-.43+.13*x))
+        return np.maximum(_ridge(falls,.31),
+                          .42*_ridge(np.sin(10.6*x),.23)*_ridge(t-.26,.13))
+    raise KeyError(kind)
+
+
+# The small stitched badges stay on a lining panel of their own. Their
+# dimensions are in the badge's drafting frame, not offsets to the neckline.
+_BADGES = {
+    '010': (69, 64), '021': (117, 82), '021x': (117, 82), '024': (82, 65), '024y': (84, 69),
+    '031': (90, 69), '031y': (94, 72), '037': (93, 78), '037y': (94, 78),
+    '041': (105, 59), '054': (90, 75), '054y': (91, 75),
+    '022': (49, 38), '022e': (51, 38), '022x': (55, 41), '022y': (48, 39),
+}
+
+
+def _panel(rgb, recipe, u, t, length, ground, silk, floss, opacity):
+    kind, first, second, thread, bias = recipe
+    a,b = _pieces(kind, u, t, bias)
+    main, inset = _cover(a,.056), _cover(b,.049)
+    one = _grain(first, u, length)
+    two = _grain(second, u, length)
+    rgb *= (1+opacity*(.28*(one-.46)*main+.36*(two-.47)*inset))[:,None]
+    _blend(rgb, ground*.53, .64*main*(1-.62*inset)*opacity)
+    _blend(rgb, silk*(.41+.42*two)[:,None], .69*inset*opacity)
+    # Double turned edges: a tucked fold beside one continuous topstitch.
+    seam = np.maximum(_ridge(a,.022),_ridge(b,.021))
+    fold = np.maximum(_ridge(a+.038,.027),_ridge(b+.038,.026))
+    _blend(rgb, ground*.36, .78*fold*opacity)
+    _blend(rgb, floss, .82*seam*opacity)
+    line = _embroidery(thread, u/125.-bias, t)
+    _blend(rgb, floss, (.73+.21*two)*line*opacity)
+
+
+
+def _sample(code, design, xyz, top, bottom):
     motif, cut, edging, *colors = design
     ground, silk, metal, stone = map(_rgb, colors)
     # Local dyes only: the separate skirt chart shares the original swatches.
@@ -539,22 +712,44 @@ def _sample(design, xyz, top, bottom):
             sprig = np.maximum(_leaf(side, rise, 53, 0, 79, 10, 4, 1),
                                _leaf(side, rise, 81, 0, 111, 8, 4, -1))
             _blend(rgb, metal, weight * _cover(sprig))
-    # Keep the larger of the two central ornaments well clear of side seams.
-    for arc, paint in ((front, _FRONT[motif]), (back, _back)):
-        region = (arc < 126) & (v > -91)
+    # Turn each face's sewn pieces into the common side facing before
+    # the meridian. The small fitted badge sits on its own plain inset.
+    for face, (arc, recipe) in enumerate(zip((front, back), _TAILORING[code])):
+        region = arc < 181.
         u = np.copysign(arc[region], x[region])
+        opacity = _cover(163.-arc[region], 36.)
+        if face == 0 and code in _BADGES:
+            width, reach = _BADGES[code]
+            bx, by = u, v[region]
+            if fitted:
+                bx = bx/scale[region]
+                by = (t[region]-centre)*height[region]/scale[region]
+            # The appliqué is inset into unpatterned satin, not printed
+            # over the ribs. Let the panel construction continue above,
+            # below and to both sides of the central stitches.
+            opacity *= np.maximum(_cover(abs(bx)-width, 12.),
+                                  _cover(abs(by)-reach, 14.))
+        # The narrow running stitches on the outer return remain on top
+        # of the two new panels. They follow the old physical dart seam.
+        opacity *= _cover(abs(join[region]+6)-3.7, 2.5)
+        colors = rgb[region]
+        _panel(colors, recipe, u, t[region], grain[region],
+               ground, silk, metal, opacity)
+        rgb[region] = colors
+
+    if code in _BADGES:
+        region = (front < 126) & (v > -91)
+        u = np.copysign(front[region], x[region])
         local_v = v[region]
         style = cut
-        if fitted and paint is not _back:
-            # Draft both axes at the same scale. Even an 80 mm cut keeps
-            # both tapes clear; use local height, never a batch statistic.
+        if fitted:
             h = height[region]
             u /= scale[region]
-            local_v = (t[region] - centre)*h / scale[region]
-            if paint is _royal and edging == 'sprigs':
+            local_v = (t[region]-centre)*h / scale[region]
+            if motif == 'royal' and edging == 'sprigs':
                 style = 3
         panel = _Needle(rgb[region], u, local_v, style, ground, silk, metal, stone)
-        paint(panel)
+        _APPLIQUES[motif](panel)
         rgb[region] = panel.rgb
 
     # Finish both edges last. Padded samples have exactly the colour of
@@ -585,5 +780,5 @@ def shade(code: str, xyz: np.ndarray, top: np.ndarray, bottom: np.ndarray) -> np
             raise ValueError('non-finite cloth position or edge')
         if np.any(hi <= lo):
             raise ValueError('top must be above bottom')
-        result[tile] = _sample(design, p, hi, lo)
+        result[tile] = _sample(code, design, p, hi, lo)
     return result

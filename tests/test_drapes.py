@@ -6,6 +6,7 @@ import sys
 import unittest
 
 import numpy as np
+from PIL import Image, ImageDraw
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'Z_FemaleGlamour'))
 import skirt_panels as skirts
@@ -19,7 +20,11 @@ CODES = """
 PALETTE = {'Jnt_C_Hip': 0, 'Jnt_L_Leg1': 1, 'Jnt_R_Leg1': 2}
 LIMITS = ((12455, 15027), (9692, 11270), (6952, 7513), (3757, 3756), (1739, 1502))
 # Before the yoke is appended. Its reserved capacity must not shrink.
-LACE = ((3400, 5600), (2082, 3240), (1540, 2352), (944, 1320), (668, 900))
+LACE_PRIOR = ((3400, 5600), (2082, 3240), (1540, 2352), (944, 1320), (668, 900))
+LACE = ((2832, 4480), (1752, 2592), (1196, 1680), (718, 896), (514, 560))
+ASSEMBLY = (6800, 5300, 3250, 1600, 580)
+# Tightest old budget over all 33 editions; 010 alone was smaller at LOD4.
+PRIOR = (4608, 2688, 1728, 936, 700)
 
 
 def sections():
@@ -54,6 +59,45 @@ def profile(shell, uv):
     return 1000*np.array(curves)
 
 
+def silhouettes(pos, triangles):
+    """Fixed orthographic views of every face, not just the visible hem.
+
+    No textures, alpha, lighting, auto-fit, pose or view-dependent scaling.
+    Each mask pixel represents a 1 mm square, including the white margins.
+    """
+    stack = []
+    for yaw in np.deg2rad((0, 60, -60)):
+        x = pos[:, 0]*np.cos(yaw) + pos[:, 2]*np.sin(yaw)
+        xy = np.column_stack((.350+x, .990-pos[:, 1]))
+        pixels = np.rint(xy*1000).astype(int)
+        image = Image.new('1', (700, 220))
+        if (pixels < 0).any() or (pixels >= image.size).any():
+            raise ValueError('Garment exceeds the fixed projection frame')
+        ink = ImageDraw.Draw(image)
+        for polygon in pixels[triangles].reshape(-1, 6).tolist():
+            ink.polygon(polygon, fill=1)
+        stack.append(np.asarray(image))
+    return np.stack(stack)
+
+
+def distance(a, b):
+    return np.count_nonzero(a ^ b)/np.count_nonzero(a | b)
+
+
+def check_silhouettes(case, level, masks, initial, priority, floors, drift_limit):
+    all_pairs = sorted((distance(masks[a], masks[b]), a, b) for a, b in combinations(masks, 2))
+    front = min((distance(masks[a][0], masks[b][0]), a, b) for _, a, b in all_pairs)
+    focus = min((distance(masks[a], masks[b]), a, b) for a, b in priority)
+    drift = max((distance(masks[a], initial[a]), a) for a in masks)
+    for result, floor in zip((all_pairs[0], front, focus), floors):
+        case.assertGreater(result[0], floor, (level, result))
+    case.assertLess(drift[0], drift_limit, (level, drift))
+    nearest, a, b = all_pairs[0]
+    print(f'LOD{level}: {len(all_pairs)} mask pairs, min {a}/{b} {nearest:.3f}; '
+          f'front min {front[0]:.3f}, priority min {focus[0]:.3f}, '
+          f'max change vs own LOD0 {drift[0]:.3f}')
+
+
 class DrapeTests(unittest.TestCase):
     def test_slots(self):
         expected = {'CD_' + c: str(i) for i, c in enumerate(CODES, 840)}
@@ -69,8 +113,12 @@ class DrapeTests(unittest.TestCase):
         self.assertTrue(np.isin(joints[weights > 0], list(PALETTE.values())).all())
         self.assertLessEqual(len(p), LIMITS[level][0])
         self.assertLessEqual(len(faces), LIMITS[level][1])
+        prior = 504 if code == '010' and level == 4 else PRIOR[level]
+        self.assertLessEqual(len(faces), min(ASSEMBLY[level], prior))
         if code == '041':
             self.assertEqual((len(p), len(faces)), LACE[level])
+            self.assertLess(len(p), LACE_PRIOR[level][0])
+            self.assertLess(len(faces), LACE_PRIOR[level][1])
             self.assertLess(p[:, 1].max(), .97)
 
         # Exact weld: UV and facing copies must meet with opposite edge senses.
@@ -133,6 +181,52 @@ class DrapeTests(unittest.TestCase):
                   f'max hem/radius delta {hem:.2f}/{relief:.2f} mm')
             self.assertGreater(rms, 3., (first, second, level))
 
+    def test_silhouettes_and_lining(self):
+        """Lock the actual outlines and gauge both plies along straight spans."""
+        tab = sections()
+        initial = {}
+        focus = [('010', '091y'), ('024', '091'), ('052', '114y')]
+        samples = np.array([(a, b, 4-a-b) for a in range(5) for b in range(5-a)])/4
+        for level in range(5):
+            masks = {}
+            clearance, thickness = 1., 1.
+            for code in CODES:
+                p, n, uv, faces, _, _ = skirts._geom(code, look(code), level, tab, PALETTE)
+                self.assertTrue(((uv >= 0) & (uv <= 1)).all())
+                np.testing.assert_allclose(np.linalg.norm(n, axis=1), 1., atol=1e-7)
+                self.assertGreaterEqual(p[:, 1].min(), .790)
+                chart = (uv[:, 0] < .63) & (uv[:, 1] >= .06)
+                edge = chart & (uv[:, 1] == .06)
+                # Side of the vent is part of the edition contract.
+                sides = skirts._sides('both' if code == '021' else look(code).slit)
+                vents = (uv[edge & np.isclose(p[:, 1], .936), 0] - .32)
+                np.testing.assert_array_equal(np.sign(vents), np.sign(sides), err_msg=code)
+                count = chart[faces].all(1).sum()
+                points = p[faces]
+                # A fixed radial gap at a vertex alone does not rule out a
+                # nearly folded-over ply at a steep return. Check both ways.
+                outside = points[:count]
+                inside = points[count:2*count]
+                for sheet, back in ((outside, inside), (inside, outside)):
+                    cross = np.cross(sheet[:, 1]-sheet[:, 0], sheet[:, 2]-sheet[:, 0])
+                    normal = cross/np.linalg.norm(cross, axis=1, keepdims=True)
+                    gap = np.einsum('ijk,ik->ij', sheet-back[:, ::-1], normal)
+                    thickness = min(thickness, float(gap.min()))
+                cloud = np.einsum('abc,db->adc', points, samples).reshape(-1, 3)
+                x, y, z = cloud.T
+                _, _, cx, cz = tab.sample(np.zeros_like(y), y, weights=False)
+                x, z = (x-cx)/skirts._AR, z-cz
+                r, _, _, _ = tab.sample(np.arctan2(x, z), y, weights=False)
+                clearance = min(clearance, float((np.hypot(x, z)-r).min()))
+                masks[code] = silhouettes(p, faces)
+            self.assertGreater(clearance, .004)
+            self.assertGreater(thickness, .0002)
+            if level == 0:
+                initial = masks
+            check_silhouettes(self, level, masks, initial, focus, (.18, .12, .32), .20)
+            print(f'  sampled clearance {clearance*1000:.3f} mm; '
+                  f'normal spacing {thickness*1000:.3f} mm')
+
     def test_cut_landmarks(self):
         tab = sections()
         hems = {}
@@ -157,7 +251,7 @@ class DrapeTests(unittest.TestCase):
 
     def test_real_atlases(self):
         tab = sections()
-        for code in ('010', '034y', '041', '050y', '145'):
+        for code in CODES:
             with self.subTest(code=code):
                 image = skirts._atlas(code, look(code), tab)
                 self.assertEqual((image.mode, image.size), ('RGBA', (1024, 1024)))

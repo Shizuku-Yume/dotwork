@@ -258,8 +258,7 @@ class SurfaceTests(unittest.TestCase):
     def test_fitted_textile_separates_from_the_lining(self):
         # Both pieces must transmit the backing. The upper binding should
         # remain opaque and the stocking below the cut must not be tinted.
-        for key in fitted.BY_MODEL:
-            code = key[3:]
+        for code in CODES:
             with self.subTest(code=code):
                 p,n = torso(1.2, np.linspace(-np.pi,np.pi,129))
                 hi,lo,_ = pattern_cut.edges(code,p)

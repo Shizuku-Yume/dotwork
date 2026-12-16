@@ -5,12 +5,10 @@ import numpy as np
 
 import bodice_art
 import couture_materials as cm
-from couture_materials import _bell, _mix, _step
+from couture_materials import _bell, _step
 import hosiery
 import pattern_cut
 import underlayers
-import fitted
-
 
 # Approval is per independent edition, never inferred from a numeric prefix.
 CODES = frozenset("""
@@ -24,7 +22,6 @@ _BATCH = 65536
 
 
 def _upper(code, p, top, bottom):
-    look = cm._LOOKS[code]
     rgb = bodice_art.shade(code,p,top,bottom).astype('f')
     x,y,z = p.T
     arc = .125*np.arctan2(abs(x)*(11/14),z)
@@ -38,29 +35,6 @@ def _upper(code, p, top, bottom):
     inset = _step(d-.012,.005)
     rgb *= (1 + inset*(.13*rib-.24*_bell(dart-.004,.003)))[:,None]
     height = .45*edge + inset*(.56*rib+.25*_bell(dart+.004,.002))
-    # Ray transmission on the fitted side and back gussets. Keep the satin
-    # cups and the embroidery on top of the net; the loose drapes use MATB
-    # blending instead of this contact-layer composite.
-    if 'CD_'+code not in fitted.BY_MODEL and (look.mesh or code in (
-            '041','022','022e','022x','022y','054','054y','114','114y')):
-        ground,silk,thread,_ = map(bodice_art._rgb,bodice_art._DESIGNS[code][-4:])
-        ground,silk,thread = (a.astype('f') for a in (ground,silk,thread))
-        window = _step(dart-.008,.010)*inset
-        window = np.maximum(window, _step(arc-.265,.016)*inset*_step(side-.034,.014))
-        # Folded ribbons beneath the veil meet in pairs at the back lacing.
-        bias = y-bottom+.24*side
-        cross = np.abs(np.sin(71*bias))-.69*abs(np.cos(37*side))
-        stay = _bell(cross,.22)
-        lining = _mix(np.asarray(cm.LIGHTSKIN_RGB[code],'f'),silk,.28+.55*stay)
-        lining = _mix(lining,thread,.60*_bell(abs(cross)-.2,.070))
-        yarn = np.minimum(abs(np.sin(173*arc+169*y)),abs(np.sin(173*arc-169*y)))
-        net = _step(.21-yarn,.23)
-        opacity = look.sheer if look.mesh else .39
-        veil = _mix(lining,ground,opacity+.34*net)
-        # Bright thread and the central motif sit above both layers.
-        window *= 1-_step(rgb.max(1)-silk.max()*.76,38.)
-        rgb = _mix(rgb,veil,window)
-        height += window*(.17*net+.28*stay)
     # Only the light thread of the drawn ornament is raised, not the broad
     # shadow or the colour boundary between two lengths of satin.
     embroidery = _step(rgb.max(1)-128.,100.)

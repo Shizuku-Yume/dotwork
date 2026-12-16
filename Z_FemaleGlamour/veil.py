@@ -8,8 +8,6 @@ import numpy as np
 from PIL import Image
 
 import skirt_panels as skirt
-import bodice_art
-import pattern_cut
 
 
 # Opening angles (right/left, degrees from the front) at waist and hem;
@@ -123,11 +121,92 @@ def material(g) -> bytes:
     return bytes(mb)
 
 
+# Keep the fitting/registration marks and both opening anchors from _WRAPS.
+# Cut the free spans between them: these are structural returns of the hem,
+# not a wave added to every wrap. Repeated angles move a free control point.
+_RETURNS = {
+    '022': ((90, 35), (131, 81), (162, 32), (192, 51),
+            (228, 118), (238, 94), (259, 111), (283, 89), (305, 57)),
+    '022e': ((87, 92), (94, 97), (117, 46), (128, 40), (168, 68),
+             (192, 68), (232, 40), (248, 46), (266, 98), (274, 91)),
+    '022x': ((101, 46), (112, 94), (125, 47), (160, 58), (198, 48),
+             (236, 58), (250, 83), (271, 31)),
+    '022y': ((55, 87), (91, 71), (131, 118), (146, 60), (165, 96),
+             (179, 102), (199, 76), (218, 72), (245, 58)),
+    '031': ((76, 43), (85, 24), (112, 35), (125, 62), (152, 16),
+            (206, 16), (235, 62), (248, 35), (275, 24), (284, 43)),
+    '031y': ((117, 46), (140, 29), (155, 91), (186, 26), (206, 53),
+             (229, 94), (254, 69), (270, 117), (306, 70)),
+    '050': ((113, 45), (125, 107), (208, 21),
+            (237, 54), (250, 26), (273, 56), (296, 32)),
+    '054': ((96, 46), (127, 60), (171, 81), (196, 41), (216, 63),
+            (253, 125), (266, 73), (283, 103), (318, 138)),
+    '054y': ((76, 64), (123, 116), (133, 85), (155, 29),
+             (204, 21), (218, 58), (230, 37), (274, 86)),
+    '097': ((134, 25), (152, 54), (170, 32), (186, 84),
+            (213, 22), (228, 41), (264, 32)),
+    '097y': ((83, 44), (101, 22), (123, 36), (171, 98), (188, 127),
+             (198, 65), (226, 124), (238, 76), (269, 119), (301, 50)),
+    '098': ((74, 112), (84, 131), (97, 63), (147, 71),
+            (194, 81), (257, 37), (271, 31), (288, 46)),
+    '114': ((56, 52), (80, 28), (109, 51), (137, 14), (164, 78),
+            (200, 28), (229, 57), (275, 33)),
+}
+
+
+def _billow(code, a, d):
+    """Depth of pleats and turned edges (mm); angle in radians, d downward."""
+    if code == '022':  # Single left fan with a full skirt of scallops.
+        fan = skirt._fan(a, d, 3.95, .69, 1.32, 4)
+        return 11 + 43*d*skirt._lobe(a, 4.65, 1.42) + 43*fan
+    if code == '022e':  # Bifurcated train, short curled cups over the sides.
+        tips = skirt._lobe(abs(a-np.pi), .45, .43)
+        cups = skirt._lobe(abs(a-np.pi), 1.50, .93)
+        return 24*d*tips + 56*cups*skirt._roll(d, .70, .36)
+    if code == '022x':  # Three ridges leave the back, spreading at the tips.
+        spine = skirt._lobe(a, np.pi, .35)
+        quills = skirt._lobe(abs(a-np.pi), .19+.49*d, .32)
+        return 9 + 70*spine*d + 43*quills + 11*skirt._wave(6*a)
+    if code == '022y':  # An unfurling right lapel, broad on the bias.
+        flap = skirt._lobe(a, 2.48-.88*d, 1.55)
+        return 12 + flap*(56*skirt._roll(d, .67+.15*np.sin(a), .37) + 18*d)
+    if code == '031':  # Paired ruffs. The short hem turns under each bloom.
+        rose = skirt._lobe(abs(a-np.pi), 1.40, 1.26)
+        return 6 + rose*(43*skirt._roll(d, .65, .41) + 25*skirt._wave(10*a))
+    if code == '031y':  # Drooping iris with a long arched stem.
+        stem = skirt._lobe(a, 3.64+.58*d, .60)
+        return 7 + 48*stem*d + 25*skirt._wave(4*a+.9*d)*skirt._roll(d, .58)
+    if code == '050':  # A rolled wave becomes a second, finer crest.
+        curl = skirt._roll(d, .59+.2*np.sin(2*a), .31)
+        return 13 + 35*curl + 27*d*skirt._wave(4*a-2.2*d)
+    if code == '054':  # Three successive ledges slope towards one low corner.
+        lip = .08*np.sin(2*a)
+        tier = skirt._roll(d, .47+lip, .24) + skirt._roll(d, .88+lip, .2)
+        return 4 + 29*tier + 37*d*skirt._lobe(a, 5.14, .89)
+    if code == '054y':  # Unequal, offset goblets with upturned hems.
+        return 8 + 36*skirt._lobe(a, 1.85, 1.04)*d + 54*skirt._lobe(
+            a, 4.03+.56*d, 1.)*skirt._roll(d, .68, .34)
+    if code == '097':  # A single quill over a small pleated back yoke.
+        return 37*skirt._lobe(a, 1.61, .40)*d + 41*skirt._fan(a, d, 3.3, -.4, 1.8, 4)
+    if code == '097y':  # Crescent with a soft, high running fold.
+        crest = skirt._roll(d, .56+.18*np.sin(a-.87), .32)
+        return 9 + 33*crest + 25*skirt._lobe(a, 4.11, 1.24)*d
+    if code == '098':  # Angular peaks, alternating crease and valley.
+        return 17 + 39*d*skirt._facet(5*a-1.83*d) + 17*skirt._wave(3*a)
+    if code == '114':  # A full right placket counterbalances one thin point.
+        return 43*skirt._lobe(a, 1.92, 1.17)*d + 20*skirt._lobe(a, 4.33, .48)
+    raise KeyError(code)
+
+
 def _wrap(code, level, tab):
     """A continuous, lined cut with two open front edges and a closed facing."""
-    cols, rows = ((88, 24), (72, 20), (54, 16), (38, 12), (24, 9))[level]
+    # Closed bound shell: 4*((cols+1)*rows-1) faces. Compress vertically,
+    # spending four extra columns on the distant cut instead of losing tips.
+    cols, rows = ((88, 19), (72, 17), (54, 14), (38, 10), (28, 5))[level]
     waist, hem, outline, rounded, folds, bias = _WRAPS[code]
-    degrees, depth = np.asarray(outline, dtype=float).T
+    cut = dict(outline)
+    cut.update(_RETURNS[code])
+    degrees, depth = np.asarray(sorted(cut.items()), dtype=float).T
 
     # Bias only the opening edges, leaving the sculpted inner marks above
     # their own hem points. A long tooth must not sweep into the next one.
@@ -172,6 +251,12 @@ def _wrap(code, level, tab):
     fall = skirt._smooth((.954-y)/.13)
     flutes = (.5+.5*np.cos(2*np.pi*folds*(u+bias*(1-t)**2))).ravel()
     ease = .009+(.014+.012*flutes)*fall+(0., .001, .003, .005, .009)[level]
+    # The lower edge of a cropped petal may still sit high on the gauge.
+    # Release relative to the cut *and* clear the fixed top before billowing.
+    throw = _billow(code, np.deg2rad(angle), 1-t)
+    release = skirt._smooth((.954-y.reshape(angle.shape))/.043)*skirt._smooth((1-t)/.44)
+    press = .14 + .86*skirt._smooth((drop-.025)/.076)
+    ease += .001*(throw*press*release).ravel()
     travel = (.003, .004, .017, .018, .032)[level]
     ease += travel*skirt._smooth(dz/.50)*skirt._smooth((.957-y)/.04)
     grid = np.arange(len(a)).reshape(-1, rows)
@@ -341,87 +426,5 @@ def _atlas(code):
     return Image.fromarray(pixels)
 
 
-def _yoke_chart(code):
-    """Fine mesh over satin. The front stays light enough to read the crest."""
-    _,cut,_,base,silk,metal,_ = bodice_art._DESIGNS[code]
-    ground,floss,thread = (bodice_art._rgb(c).astype('f') for c in (base,silk,metal))
-    a = np.clip(((np.arange(1024,dtype='f')+.5)/1024-.025)/.95,0,1)*np.pi
-    t = np.clip(((np.arange(696,1024,dtype='f')[:,None]+.5)/1024-.70)/.28,0,1)
-    side = np.minimum(a,np.pi-a)
-    column = side*(12+2*cut)
-    scallop = .120+.056*np.cos(column)
-    facing = np.minimum(t,1-t)
-    edge = np.exp(-((facing-.027)/.015)**2)
-    loop = np.exp(-((facing-scallop)/.011)**2)
-    petals = np.hypot(1.15*np.sin(column), (facing-.11)/.060)
-    lace = np.maximum(loop,np.exp(-((petals-.62)/.16)**2))
-    # Bias net plus staggered seed stitches. Use a symmetric chart on each
-    # side so the front and rear meridians never cross a wrap discontinuity.
-    wave = 34*side
-    net = np.minimum(abs(np.sin(wave+35*t)),abs(np.sin(wave-35*t)))
-    net = np.clip((.26-net)/.20,0,1)
-    beads = np.exp(-18*(np.sin(column)**2+np.sin(6*np.pi*t)**2))
-    ornament = np.maximum(edge, lace, out=lace)
-    np.maximum(ornament, beads, out=ornament)
-    sheen = .5+.5*np.cos(8*a-3*t)
-    rgb = ground+(floss-ground)*(.15+.22*sheen+.22*net)[:,:,None]
-    rgb += (thread-rgb)*(.78*ornament)[:,:,None]
-    alpha = 24+18*sheen+40*net+150*ornament+16*np.sin(a)**2
-    pixels = np.empty((*alpha.shape,4),'u1')
-    pixels[:,:,:3] = rgb
-    pixels[:,:,3] = alpha
-    return Image.fromarray(pixels)
-
-
-def with_yoke(g, carrier, code, lods, image):
-    """Share one attachment and transparency pass with the skirt or wrap.
-
-    Read the finished bodice so that its tessellation and bone weights match
-    even on the lowest LOD. The inside return at the binding stays opaque.
-    """
-    names, palette, _ = g.parse_bfres_all_lods(carrier)
-    slots = {names[k]:i for i,k in enumerate(palette)}
-    key = 'CD_'+code
-    raw = zstd.decompress((g.OUT_ROMFS/f'Character/CD/{code}/{key}.bfres.zst').read_bytes())
-    bones, indices, shapes = g.parse_bfres_all_lods(raw)
-    body = next(s for s in shapes if s['name'].endswith('_Body__Mat_Body'))
-    dress = next(s for s in shapes if s['name'].endswith('_Dress__Mat_Dress'))
-    result = []
-    for j,lower in enumerate(lods):
-        p,n,_,f,ib,w = g.read_lod_geom(raw,dress,j)
-        f = f[(p[f,1].min(1)>1.02) & (abs(p[f,0]).max(1)<.18)]
-        skin = g.read_lod_geom(raw,body,j)[0]
-        _,group = np.unique(np.vstack((p,skin)),axis=0,return_inverse=True)
-        wall = np.isin(group[:len(p)],group[len(p):])
-        f = f[~wall[f].any(1)]
-        v,tri = np.unique(f,return_inverse=True)
-        pos = p[v].copy()
-        top, bottom, _ = pattern_cut.edges(code,pos)
-        x,y,z = pos.T
-        t = np.clip((y-bottom)/(top-bottom),0,1)
-        a = np.arctan2(abs(x)*11/14,z)/np.pi
-        uv = np.column_stack((.025+.95*a,.70+.28*t))
-        radial = np.column_stack((x,np.zeros_like(y),1.5*(z-.01)))
-        radial /= np.linalg.norm(radial,axis=1,keepdims=True)
-        pos += .0022*radial
-        bind = np.zeros_like(ib[v])
-        for k in np.unique(ib[v][w[v]>0]):
-            bind[ib[v]==k] = slots[bones[indices[k]]]
-        lp,ln,lu,lf,li,lw = lower
-        result.append((np.vstack((lp,pos)),np.vstack((ln,n[v])),
-                       np.vstack((lu*(1.,.68),uv)),np.vstack((lf,tri.reshape(-1,3)+len(lp))),
-                       np.vstack((li,bind)),np.vstack((lw,w[v]))))
-    chart = Image.new('RGBA',(1024,1024))
-    chart.paste(image.resize((1024,696),Image.Resampling.LANCZOS))
-    chart.paste(_yoke_chart(code),(0,696))
-    return result,chart
-
-
-def build(g, carrier, inv, tabs):
-    """Build each cut and bind it to its unchanged per-edition yoke and AC."""
-    lace = material(g)
-    for model, ac in BY_MODEL.items():
-        code = model.removeprefix('CD_')
-        lods = [_wrap(code, lv, tab) for lv, tab in enumerate(tabs)]
-        layers, chart = with_yoke(g, carrier, code, lods, _atlas(code))
-        g.write_skinned_ac_shoe('AC_'+ac, carrier, inv, layers, chart, matb=lace)
+def piece(code, tabs):
+    return [_wrap(code, lv, tab) for lv,tab in enumerate(tabs)], _atlas(code)

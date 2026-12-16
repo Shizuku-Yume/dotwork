@@ -2015,6 +2015,7 @@ def main():
     print('=== Step 5: Packing continuous costumes and shared footwear ===')
     all_cd_targets = set(models_to_strip) | PERSONAL
     wardrobe._atlas(g)
+    fitted.carrier(g)
     def _do_cd(mid):
         do_strip = mid in models_to_strip
         has_bare = models_to_strip.get(mid, True)
@@ -2029,10 +2030,6 @@ def main():
             if ok:
                 patched_cd += 1
     print(f'  Patched {patched_cd}/{len(all_cd_targets)} female CD/BD BFRES models')
-    carrier, inv = build_ac024_foot_carrier_template(ref_cd023, full_leg=True)
-    tabs, slots = skirt_panels.carrier_tables(g, carrier, inv)
-    skirt_panels.build(g, carrier, inv, tabs, slots)
-    veil.build(g, carrier, inv, tabs)
 
     print('\n=== Step 6: Rendering offline shoe comparison ===')
     render_closeup_verification_sheets(preview)

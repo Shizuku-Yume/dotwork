@@ -12,12 +12,16 @@ from PIL import Image, ImageDraw, ImageFont
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'Z_FemaleGlamour'))
 
+sys.path.insert(1, str(Path(__file__).resolve().parent))
 import skirt_panels as skirt
 import veil
+from test_drapes import silhouettes, check_silhouettes
 
 CODES = '022 022e 022x 022y 031 031y 050 054 054y 097 097y 098 114'.split()
-DENSITY = ((88, 24), (72, 20), (54, 16), (38, 12), (24, 9))
-TRIANGLES = (8540, 5836, 3516, 1868, 896)
+DENSITY = ((88, 19), (72, 17), (54, 14), (38, 10), (28, 5))
+TRIANGLES = (6760, 4960, 3076, 1556, 576)
+PRIOR = (8540, 5836, 3516, 1868, 896)
+ASSEMBLY = (6800, 5300, 3250, 1600, 580)
 # Baseline templates on these same gauges, rounded down to micrometres.
 CLEARANCE = (.007517, .008482, .010419, .012246, .015694)
 # Independent cut checks: angle in degrees, expected drop interval in mm.
@@ -141,6 +145,8 @@ class WrapTests(unittest.TestCase):
                 with self.subTest(code=code, lod=lv):
                     pos, normal, uv, tri, slots, weights = veil._wrap(code, lv, tab)
                     self.assertEqual(tri.shape, (TRIANGLES[lv], 3))
+                    self.assertLess(len(tri), PRIOR[lv])
+                    self.assertLessEqual(len(tri), ASSEMBLY[lv])
                     for data in pos, normal, uv, weights:
                         self.assertTrue(np.isfinite(data).all())
                     self.assertTrue((uv >= 0).all() and (uv <= 1).all())
@@ -170,7 +176,10 @@ class WrapTests(unittest.TestCase):
                     outward = points[:faces]
                     lined = points[faces:2*faces, ::-1]
                     facing = np.einsum('ijk,ik->ij', outward-lined, cross[:faces])/area[:faces, None]
-                    self.assertGreater(float(facing.min()), 0.)
+                    self.assertGreater(float(facing.min()), .00015)
+                    reverse = np.einsum('ijk,ik->ij', lined-outward, cross[faces:2*faces])
+                    reverse /= area[faces:2*faces, None]
+                    self.assertGreater(float(reverse.min()), .00015)
 
                     proj, vertex_gap = gauge_coordinates(tab, pos[:2*vertices])
                     np.testing.assert_allclose(proj[:vertices], proj[vertices:], atol=1e-13)
@@ -228,6 +237,19 @@ class WrapTests(unittest.TestCase):
                   f'maximum drop {length:.1f} mm')
         if self.evidence_dir:
             board(self.evidence_dir/'cut-board.png', cards, cut=True)
+
+    def test_projected_silhouettes(self):
+        initial = {}
+        for level in range(5):
+            tab = synthetic_tab(level)
+            masks = {}
+            for code in CODES:
+                pos, _, _, tri, _, _ = veil._wrap(code, level, tab)
+                masks[code] = silhouettes(pos, tri)
+            if level == 0:
+                initial = masks
+            focus = combinations(('022', '022e', '022x', '022y'), 2)
+            check_silhouettes(self, level, masks, initial, focus, (.30, .25, .39), .23)
 
     def test_13_straight_alpha_atlases(self):
         pixels, masks = {}, {}

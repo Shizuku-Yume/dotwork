@@ -1,4 +1,5 @@
 """Synthetic fabric probes only. No game files, images or model data."""
+from itertools import combinations
 from pathlib import Path
 import sys
 import unittest
@@ -231,5 +232,153 @@ class BodiceTests(unittest.TestCase):
                 self.assertGreater(np.abs(second - basis @ fit).mean(), 7.)
 
 
+
+def _material_probes():
+    u,t = np.meshgrid(np.linspace(-112.,112.,143),np.linspace(.10,.90,107))
+    patches, stitches = {}, {}
+    for code in CODES:
+        for i,(kind,first,second,thread,bias) in enumerate(art._TAILORING[code]):
+            a,b = art._pieces(kind,u,t,bias)
+            patches[code,i] = (a > 0).astype('u1')+2*(b > 0)
+            stitches[code,i] = art._embroidery(thread,u/125.-bias,t) > .46
+    return patches,stitches
+
+
+def _stitch_distance(a,b):
+    return np.count_nonzero(a ^ b)/np.count_nonzero(a | b)
+
+
+def _comparisons(patches,stitches,face,a,b):
+    p,q = patches[a,face],patches[b,face]
+    s,t = stitches[a,face],stitches[b,face]
+    return (min(np.mean(p != q),np.mean(p != q[:,::-1])),
+            min(_stitch_distance(s,t),_stitch_distance(s,t[:,::-1])))
+
+
+class V7TextileTests(unittest.TestCase):
+    def test_112_distinct_sewn_fields_in_neutral_thread(self):
+        self.assertEqual(set(art._TAILORING), set(CODES))
+        patches,stitches = _material_probes()
+        minima = np.ones((2,2))
+        across = np.ones(2)
+        for a,b in combinations(CODES,2):
+            rows = np.array([_comparisons(patches,stitches,face,a,b) for face in (0,1)])
+            with self.subTest(a=a,b=b):
+                self.assertGreater(rows[:,0].min(),.065)
+                self.assertGreater(rows[:,1].min(),.39)
+                self.assertGreater(rows[:,0].mean(),.15)
+                self.assertGreater(rows[:,1].mean(),.64)
+            minima = np.minimum(minima,rows)
+            across = np.minimum(across,rows.mean(axis=0))
+        print(f'\nNeutral construction: minimum different parts front/back '
+              f'{minima[0,0]:.3%}/{minima[1,0]:.3%}; '
+              f'minimum stitch Jaccard {minima[0,1]:.4f}/{minima[1,1]:.4f}; '
+              f'minimum pair average {across[0]:.3%}/{across[1]:.4f}')
+
+    def test_priority_pairs_use_different_drawn_material_not_just_dye(self):
+        from test_necklines import FOCUS
+        patches,stitches = _material_probes()
+        for face in (0,1):
+            angles = np.linspace(-1.,1.,119)[None,:] + face*np.pi
+            args = cloth(angles,np.linspace(.18,.88,71)[:,None])
+            swatches = {c:art.shade(c,*args).astype(float)
+                        for c in sorted({c for pair in FOCUS for c in pair})}
+            for a,b in FOCUS:
+                with self.subTest(a=a,b=b,face=face):
+                    seam,thread = _comparisons(patches,stitches,face,a,b)
+                    self.assertGreater(seam,.39)
+                    self.assertGreater(thread,.89)
+                    # Retain the direct pixel assertion as well: fit the
+                    # best palette-only swap in either direction.
+                    errors = []
+                    for before,after in ((swatches[a],swatches[b]),(swatches[b],swatches[a])):
+                        rgb = np.column_stack((before,np.ones(len(before))))
+                        fit = np.linalg.lstsq(rgb,after,rcond=None)[0]
+                        errors.append(np.abs(after-rgb@fit).mean())
+                    self.assertGreater(min(errors),10.5)
+                    print(f'{a}/{b} {("front","back")[face]} parts {seam:.2%}; '
+                          f'thread {thread:.4f}; affine RGB residual {min(errors):.3f}')
+
+
+PAPER_X = np.linspace(-132.,132.,222)
+PAPER_Y = np.linspace(1334.,1026.,260)
+
+
+def _cut_paper(code, face, finish, edge_func):
+    from PIL import Image
+
+    x,y = np.meshgrid(PAPER_X,PAPER_Y)
+    z = np.full_like(x,-95. if face else 95.)
+    xyz = np.column_stack((x.ravel(),y.ravel(),z.ravel()))/1000
+    top,bottom,_ = edge_func(code,xyz)
+    inside = (xyz[:,1] <= top) & (xyz[:,1] >= bottom)
+    margin = np.minimum(top-xyz[:,1],xyz[:,1]-bottom)
+    sheet = np.full(len(xyz),248,np.uint8)
+    if finish == 'neutral':
+        kind,_,_,stitch,bias = art._TAILORING[code][face]
+        point = xyz[inside]
+        u = 125*np.arctan2(abs(point[:,0])*(11/14),abs(point[:,2]))
+        u = np.copysign(u,point[:,0])
+        t = (point[:,1]-bottom[inside])/(top[inside]-bottom[inside])
+        a,b = art._pieces(kind,u,t,bias)
+        partition = 176 - 52*(a > 0) - 36*(b > 0)
+        shadow = np.maximum(art._ridge(a+.038,.027),art._ridge(b+.038,.026))
+        seam = np.maximum(art._ridge(a,.020),art._ridge(b,.020))
+        sewing = art._embroidery(stitch,u/125.-bias,t)
+        sheet[inside] = np.rint(partition-19*shadow+39*seam+32*sewing)
+    elif finish == 'woven':
+        rgb = art.shade(code,xyz[inside],top[inside],bottom[inside])
+        sheet[inside] = np.rint(rgb @ np.array([.2126,.7152,.0722]))
+    else:
+        sheet[inside] = 104
+    sheet[inside & (margin < .0016)] = 52
+    return Image.fromarray(sheet.reshape(x.shape))
+
+
+def _grid_paper(out, name, label, codes, finish, edges):
+    from PIL import Image, ImageDraw, ImageFont
+
+    w,h = 489,317
+    rows = (len(codes)+1)//2
+    sheet = Image.new('RGB',(w*2+22,rows*h+68),'#edf0ec')
+    pen = ImageDraw.Draw(sheet)
+    bold = ImageFont.load_default(size=18)
+    small = ImageFont.load_default(size=13)
+    pen.text((19,12), name, font=bold, fill='#202b31')
+    pen.text((19,38), label, font=small, fill='#364049')
+    for i,code in enumerate(codes):
+        x,y = (i%2)*w+10,(i//2)*h+64
+        pen.rectangle((x+4,y+3,x+w-5,y+h-6),fill='#fdfefa')
+        fore,rear = [f[0] for f in art._TAILORING[code]]
+        pen.text((x+14,y+10),f'CD_{code}   {fore} / {rear}',font=bold,fill='#202b31')
+        for j,n in ((0,'Front'),(1,'Rear')):
+            left = x+14+j*230
+            pen.text((left,y+31),n,font=small,fill='#364049')
+            sheet.paste(_cut_paper(code,j,finish,edges),(left,y+45))
+    sheet.save(out)
+
+
+def flat_evidence(out):
+    from pattern_cut import edges
+    from test_necklines import FOCUS
+
+    out.mkdir(parents=True,exist_ok=True)
+    for i in range(0,len(CODES),8):
+        _grid_paper(out/f'upper-pieces-{i//8+1:02}.png',
+                    f'Upper / neutral cutting boards  {i//8+1:02}/07',
+                    'Equal scales. No dye: grey regions are sewn cloth pieces; pale strokes are topstitches.',
+                    CODES[i:i+8],'neutral',edges)
+    priorities = ['027','049','023y','113','027y','024','091',
+                  '022','022e','022x','022y']
+    assert set(priorities) == {c for pair in FOCUS for c in pair}
+    for i in range(0,len(priorities),6):
+        _grid_paper(out/f'upper-woven-{i//6+1:02}.png',
+                    'Priority cuts / drawn material in luminance',
+                    'Position-only shade() on straight cloth planes. No body, lighting or source assets.',
+                    priorities[i:i+6],'woven',edges)
+
 if __name__ == '__main__':
-    unittest.main()
+    if len(sys.argv) == 3 and sys.argv[1] == '--flat-evidence':
+        flat_evidence(Path(sys.argv[2]))
+    else:
+        unittest.main()
