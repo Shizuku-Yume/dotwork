@@ -1,19 +1,24 @@
-# dotwork — Z_FemaleGlamour Collaboration Workspace
+# dotwork · 衣装试制约定
 
-Workspace for collaborating with Slack Dots (`#shizuku-dots`) on the 59-adult + 3-early-chapter costume overhaul for `Z_FemaleGlamour`.
+我和 Dot 共用这一份标准。`docs/PLAN.md`、`docs/V2_REWORK_SPEC.md` 和 `data/` 是旧设计与建模参考，**不是**本轮派单、人数或验收标准。`Z_FemaleGlamour` 负责生成，`tools` 试做和检查。只提交源码、合成测试；dump、成品、预览、临时网格仅留本机。
 
-## Repository Layout
-- `docs/PLAN.md` — Full 62-model specification, aesthetic/engineering invariants, shared interface contract, and Track A / Track B file ownership.
-- `Z_FemaleGlamour/` — Python mod generator modules (env-configurable paths: `FEFW_BASE_ROMFS`, `FEFW_LIGHTSKIN_AT`, `FEFW_OUT_ROMFS`, `FEFW_ASTCENC`, `FEFW_PORTRAIT_PYTHON`).
-- `LightSkin/make_lightskin.py` — Reference LightSkin tone table.
-- `data/model_geometry_audit.json` — Pre-extracted numeric geometry audit for all 62 personal models (bone lists, `Mat_Body` bare-skin zones, `Mat_Dress` connected islands & bounding boxes, LightSkin RGB, accessory slot counts). No copyrighted game binaries are stored in this repository.
-- `data/model_summary.txt` — Compact pipe-delimited summary of all 62 models.
-- `tools/verify_mod.py` — Standalone verification harness (`python3 tools/verify_mod.py [a|b|all]`).
+## 一轮怎么做
 
-## Verification
-```bash
-python3 tools/verify_mod.py a   # Track A checks
-python3 tools/verify_mod.py b   # Track B checks
-python3 tools/verify_mod.py all # Combined checks
-```
-Full 62-model BFRES build, 5-LOD mesh/winding/bone verification, multi-angle 3D contact sheet rendering, and live `fefw.exe` launch testing run on the local host after integrating patches.
+1. 每单给出同一基线 SHA、精确形态号、可改文件、参照款，以及正面、侧面、背面各一处能在白模认出的变化。先做一件，不把同一版型铺给其他角色。共享骨架、路由和打包器由一人改。
+2. Dot 用 Python 3.14+、NumPy、Pillow 跑 `python3 tools/verify_mod.py all`，再跑改动对应的 `tests/test_*.py`。改 Blender 桥时另用装有 `bpy` 4.5 的 Python 跑 `tests/test_blender_mesh.py`，跳过不算通过。交付补丁、基线、改动目标、实跑命令与结果、未测项。没有 dump 就只报合成验证。
+3. 本机跑 `python3 tools/fefw-fit.py 041 031 092`（按单换编号，包含自检）。默认以已安装版本为只读参照，`--baseline` 可指向独立完整的模组 romfs。用 `FEFW_BASE_ROMFS`、`FEFW_LIGHTSKIN_AT`、`FEFW_ASTCENC`、`FEFW_PORTRAIT_PYTHON` 指定本地依赖。可选 `FEFW_BPY_PYTHON=.fefw-bpy/bin/python python3 tools/fefw-fit.py 041 --refine 2000`，先细分再检查实际成品。改身体或脸时另跑 `python3 tools/morph.py` 检查局部形变。
+4. 每次用新的临时目录。只认本次生成的 `quality.json` 和同目录图，不安装半套资源。技术失败必须修；风险项逐条对照基线。技术通过不等于美术通过。白模通过再看材质，样衣过审再批量。最终整包另做转职、剧情、真实动作及冲突回归，备份后才可安装；实际游戏效果由玩家确认。
+
+## 不能破坏的约束
+
+- 以 `PERSONAL - NATIVE` 为定制造型范围：31 位角色，53 套定制、6 套原有剪裁。025/039/048 前期只用日常装，不和后期混用。114、114y、145、老年伪装和老年 NPC 保持原版。衣装试做不改 AssetTable 路由、头部、角色肤色、职业动作及共享鞋款分配。
+- 米、Y 向上、绑定姿态；骨骼按名称对应，不复制陌生骨架的槽号。可见网格五级 LOD 和阴影必须可读。顶点属性有限、有效索引合法、权重非负且归一。缝合处不能开裂，不能截断网格或挤占其他资源。Blender 只在已有附件池内重排；未细分的远景和贴图必须原样。改脸不重算全脸光影，刷子外数据保持原样。
+- 沿用现有 BC 颜色和透明度、NM 灰度和 alpha 两轴斜率、MU 绿色局部光泽；接缝留出缩图边界。不要把透明孔、印花或整张布烘成高光。不能只看编码前的图。逐级检查蒙皮，并做双向摆腿及固定边垂坠试验；这是离线压力测试，不代表实机布料模拟或零穿模。
+- 双向摆腿各 25°，五级都测。重合接缝分离超过 0.1 mm、整件在两方向均无响应、解算发散或固定边漂移时退回。局部层级不动、与同款基线相比最大边长应变同时增长超过 25% 和 0.5 个百分点，或细分后无法识别布片对应关系时，列为待复核，不冒充已验证。
+
+## 美术退回条件
+
+- 用同机位无色轮廓、白模、材质图与原款和近似款比较。换色、换纹、换开衩方向不算新设计。正侧背都要看出结构；至少两处独立变化，其中一处必须改变外轮廓或衣片体积。轮廓相似度只提示复审，不替人判定。
+- `*-cuts.png` 依次为旧款、本次、最近似的另一款；只投影衣装附件，正面、斜面、侧面各一列，不计鞋和身体。三视图交并比与旧款 ≥97% 或与另款 ≥90% 时提醒复核。`*-fit.png` 是同一成品正侧背白模和带材质图，不含头发、头部或游戏着色器。
+- 领口、裙摆、内外层、袖口和鞋后跟看得到收边、厚度及遮挡关系。保留原作明暗层次；退回塑料强光、贴皮边缘、花纹跨腿、肤色断层、残留旧衣、靴筒破面、肢体或头部缺失。鞋要包头，不用凉鞋、圆环、脚环、腿环和厚重铠甲。鞋楦、袜型、材质需配合人物，不能只换色。
+- 记录 `形态 / 基线 / 最近似款 / 白模差异 / 材质与鞋袜 / 动作风险 / 通过或退回原因`。贴图修复可以保留轮廓，但不可计为新款。

@@ -131,6 +131,7 @@ def trial(src, python, cuts):
     else:
         assert len(after['f']) > len(before['f'])
     print(path, 'vertices',len(before['p']),'->',len(after['p']), 'triangles',len(before['f']),'->',len(after['f']))
+    return path
 
 
 if __name__ == '__main__':

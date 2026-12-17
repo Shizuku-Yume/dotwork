@@ -1,5 +1,7 @@
 # Z_FemaleGlamour 59-Adult + 3-Youth Costume Overhaul Plan
 
+> Historical catalog only. Use [the current workflow](../README.md) for active IDs, assignments and review rules.
+
 ## 1. Roster & Scope (62 Personal Models across 33 Female Characters)
 
 Verified against `GameData/Profile.bin` birth years:

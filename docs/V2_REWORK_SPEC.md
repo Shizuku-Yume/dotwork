@@ -1,5 +1,7 @@
 # Z_FemaleGlamour V2 Rework Spec — High-Impact Boudoir Couture & Sleek Silhouette Pass
 
+> Archived V2 brief. Its scope, file ownership and acceptance rules have been superseded by [the current workflow](../README.md).
+
 > **Scope:** Strictly the **59 adult character models** (`couture_materials.ADULT_CODES`).
 > **Untouched:** The 3 early-chapter youth models (`025`, `039`, `048`, `YOUTH_CODES`) and `daywear.py` MUST NOT be altered.
 

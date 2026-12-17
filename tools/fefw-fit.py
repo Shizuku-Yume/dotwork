@@ -1,11 +1,14 @@
-"""Local scratch build: python3 fefw-fit.py 041. Reads the working tree, never installs."""
+"""Local batch of isolated garment trials. Never installs or launches the game."""
+import argparse
+import hashlib
+import json
 import os
 import sys
 from compression import zstd
 from pathlib import Path
 from tempfile import mkdtemp
 
-repo = Path(os.environ.get('FEFW_WORK', Path(__file__).resolve().parents[1]))
+repo = Path(__file__).resolve().parents[1]
 mod = Path.home() / 'Games/fefw-recomp/mods/Z_FemaleGlamour'
 sys.path[:0] = [str(repo / 'Z_FemaleGlamour'), str(repo / 'tools')]
 os.environ.setdefault('FEFW_ASTCENC', str(mod / 'bin/astcenc-avx2'))
@@ -15,12 +18,18 @@ import numpy as np
 from PIL import Image
 import make_female_glamour as g
 import check_surface
+import ac_mesh
+import cut_review
+import drape_probe
+import packed_gate
+import verify_mod
 
 
-def packed(key):
+def packed(key, metrics):
     kind, code = key.split('_')
     path = g.OUT_ROMFS / 'Character' / kind / code / (key + '.bfres.zst')
     raw = zstd.decompress(path.read_bytes())
+    metrics[key] = packed_gate.check_asset(key, raw, g)
     if kind == 'CD':
         for level, errors in check_surface.check_model(raw, g):
             if errors:
@@ -31,32 +40,24 @@ def packed(key):
     if sheer:
         nm = np.asarray(g.bntx_decode_img(raw, key + '_NM', start))
         gloss = np.asarray(g.bntx_decode_img(raw, key + '_MU', start))[:, :, 1]
-    _, palette, shapes = g.parse_bfres_all_lods(raw)
+    _, _, shapes = g.parse_bfres_all_lods(raw)
     for shape in shapes:
         if 'Shadow' in shape['name'] or 'Gradation' in shape['name']:
             continue
-        for j in reversed(range(len(shape['lods']))):
-            p, n, uv, f, idx, w = g.read_lod_geom(raw, shape, j)
-            f = f[np.any(f != 0, axis=1)]
-            if not len(f):
-                continue
-            v = np.unique(f)
-            if (not all(np.isfinite(a[v]).all() for a in (p, n, uv, w)) or
-                    not np.allclose(w[v].sum(1), 1, atol=.005) or
-                    (idx[v][w[v] > 0] >= len(palette)).any()):
-                raise ValueError(f"{shape['name']} LOD{j}: invalid geometry or skinning")
-            if j == 0:
-                image = tex
-                if '_Body__Mat_Body' in shape['name']:
-                    image = np.array([[g.hosiery.LIGHTSKIN_RGB[code]]], 'u1')
-                detail = None
-                if sheer:
-                    vb = shape['vb']
-                    offset = vb['file_off'] + shape['lods'][0]['first_v']*vb['stride'] + vb['attrs']['_t0'][1]
-                    tangent, sign = g.unpack_snorm10(np.ndarray(len(p), '<u4', raw, offset, (vb['stride'],)))
-                    side = np.cross(n, tangent) * np.where(sign[:, None] == 3, -1., 1.)
-                    detail = nm, gloss, tangent, side
-                yield p, n, uv, f, image, detail
+        p, n, uv, f, _, _ = g.read_lod_geom(raw, shape, 0)
+        f = f[np.any(f != 0, axis=1)]
+        if len(f):
+            image = tex
+            if '_Body__Mat_Body' in shape['name']:
+                image = np.array([[g.hosiery.LIGHTSKIN_RGB[code]]], 'u1')
+            detail = None
+            if sheer:
+                vb = shape['vb']
+                offset = vb['file_off'] + shape['lods'][0]['first_v']*vb['stride'] + vb['attrs']['_t0'][1]
+                tangent, sign = g.unpack_snorm10(np.ndarray(len(p), '<u4', raw, offset, (vb['stride'],)))
+                side = np.cross(n, tangent) * np.where(sign[:, None] == 3, -1., 1.)
+                detail = nm, gloss, tangent, side
+            yield p, n, uv, f, image, detail
 
 
 def view(parts, angle, width=640, height=800):
@@ -127,26 +128,70 @@ def view(parts, angle, width=640, height=800):
     return out.reshape(2*height, width, 3).astype('u1')
 
 
-def fit(code):
-    body = 'CD_' + code
-    if body not in g.PERSONAL - g.NATIVE:
-        raise SystemExit('Expected a custom outfit ID, not a stock or native costume')
-    work = Path(mkdtemp(prefix=f'fit-{code}-', dir='/tmp'))
+def fit(codes, baseline, refine):
+    routes = {mid[3:]:g.fitted._ACCESSORIES[mid] for mid in sorted(g.PERSONAL-g.NATIVE)}
+    unknown = set(codes) - routes.keys()
+    if unknown:
+        raise SystemExit(f'Not a custom outfit: {sorted(unknown)}')
+    if refine < 0 or (refine and not os.environ.get('FEFW_BPY_PYTHON')):
+        raise SystemExit('Positive --refine needs FEFW_BPY_PYTHON')
+    verify_mod.preflight()
+    work = Path(mkdtemp(prefix='fit-', dir='/tmp'))
     g.OUT_ROMFS = work / 'romfs'
     print(work, flush=True)
     donor = zstd.decompress((g.BASE_ROMFS/'Character/CD/023/CD_023.bfres.zst').read_bytes())
-    binds = {name: g.get_bone_inv_bind(donor, name) for name in g.FOOT_CHAIN_NAMES}
+    binds = {name:g.get_bone_inv_bind(donor,name) for name in g.FOOT_CHAIN_NAMES}
     _, shoes, _ = g.patch_asset_table(binds)
-    shoe = shoes[body]
-    g.patch_female_cd_model(body, shoe=shoe)
+    table = Path('GameData/AssetTable.bin')
+    source = (baseline/table).read_bytes()
+    if (g.OUT_ROMFS/table).read_bytes() != source:
+        raise ValueError('Garment-only trial changed AssetTable; review routing separately')
     template, inv = g.build_ac024_foot_carrier_template(donor)
-    g.write_skinned_ac_shoe('AC_'+shoe, template, inv, g.couture_shoes.build(g, shoe), g.make_shoe_atlas(shoe))
-    keys = [body, 'AC_'+shoe, 'AC_'+g.fitted._ACCESSORIES[body]]
-    parts = [part for key in keys for part in packed(key)]
-    sheet = np.hstack([view(parts, angle) for angle in (0, 90, 180)])
-    Image.fromarray(sheet).save(work / 'fit.png')
-    print(*keys, work / 'fit.png')
+    # Reject an incompatible baseline before building any candidate meshes.
+    refs = cut_review.read_baseline(baseline,routes)
+    assets, outfits, masks = {}, {}, {}
+    for code in dict.fromkeys(codes):
+        body = 'CD_'+code
+        ac, shoe = routes[code], shoes[body]
+        if not g.patch_female_cd_model(body, shoe=shoe):
+            raise FileNotFoundError(body)
+        if 'AC_'+shoe not in assets:
+            g.write_skinned_ac_shoe('AC_'+shoe, template, inv, g.couture_shoes.build(g, shoe), g.make_shoe_atlas(shoe))
+        if refine:
+            path = g.OUT_ROMFS/f'Character/AC/{ac}/AC_{ac}.bfres.zst'
+            edited = ac_mesh.trial(path, os.environ['FEFW_BPY_PYTHON'], refine)
+            edited.replace(path)
+        keys = [body, 'AC_'+shoe, 'AC_'+ac]
+        parts = [part for key in keys for part in packed(key, assets)]
+        outer, = [part for part in parts if part[-1] is not None]
+        masks[code] = cut_review.silhouette(outer[0],outer[3])
+        motion = drape_probe.run(code,g.OUT_ROMFS,baseline_root=baseline)
+        if not motion['ok']:
+            raise ValueError(f"{body} motion: {motion['failures']}")
+        image = f'{code}-fit.png'
+        Image.fromarray(np.hstack([view(parts, angle) for angle in (0,90,180)])).save(work/image)
+        outfits[code] = dict(assets=keys, sheet=image, motion=motion, visual='pending')
+        del parts, outer
+    comparisons = cut_review.compare(masks,refs,work)
+    for code, result in outfits.items():
+        result['cut'] = comparisons[code]
+        print(code, 'nearest', result['cut']['nearest'], 'review:',
+              result['motion']['review'] + result['cut']['review'])
+    files = {}
+    for path in sorted(work.rglob('*')):
+        if path.is_file():
+            with path.open('rb') as stream:
+                files[str(path.relative_to(work))] = hashlib.file_digest(stream,'sha256').hexdigest()
+    report = dict(technical='passed', reference=str(baseline.resolve()), refine=refine,
+                  assets=assets, outfits=outfits, reference_count=len(refs), files=files)
+    (work/'quality.json').write_text(json.dumps(report,indent=2,allow_nan=False)+'\n')
+    print('Offline checks passed; visual review pending:', work/'quality.json')
 
 
 if __name__ == '__main__':
-    fit(sys.argv[1])
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('codes', nargs='+')
+    parser.add_argument('--baseline', type=Path, default=mod/'romfs')
+    parser.add_argument('--refine', type=int, default=0)
+    args = parser.parse_args()
+    fit(args.codes,args.baseline,args.refine)

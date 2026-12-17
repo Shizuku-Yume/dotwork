@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import json
-import os
+import argparse
+import subprocess
 import py_compile
 import sys
 from pathlib import Path
@@ -83,8 +84,16 @@ def check_contracts(track: str = 'all') -> None:
         assert {key for key,_ in layers} == {'CD_'+c for c in wardrobe.CONTINUOUS}
         assert len({ac for _,ac in layers}) == len(layers) == len(wardrobe.CONTINUOUS)
         assert set(fitted.PANELS) == set(figure._PROFILES) == set(fitted._CUTS) == wardrobe.CONTINUOUS
-        print(f'[OK] {len(panels)} skirts, {len(veil.BY_MODEL)} wraps, '
-              f'{len(fitted.PANELS)} layered outfits, {len(wardrobe.NATIVE)} native outfits')
+        import make_female_glamour as g
+        stock = {'CD_114','CD_114y','CD_145','BD_221','BD_228c'}
+        native = {'CD_'+code for code in ('025','033','036','039','044','048')}
+        assert g.STOCK_BODIES == stock and g.NATIVE == native
+        assert g.PERSONAL == {'CD_'+c for c in wardrobe.CODES} - stock
+        assert len(g.LOOKS) == 31 and set(g.DEFAULTS) <= g.PERSONAL
+        assert len(g.DEFAULTS) == len(g.LOOKS)
+        assert set(g.BODY_SHOES) <= g.PERSONAL
+        assert len(g.PERSONAL - native) == 53
+        print(f'[OK] Active: {len(g.LOOKS)} characters, {len(g.PERSONAL-native)} custom + {len(native)} native; stock excluded')
 
 
 def check_audit_json() -> None:
@@ -93,8 +102,20 @@ def check_audit_json() -> None:
     print(f'[OK] data/model_geometry_audit.json verified ({len(audit)} models)')
 
 
-if __name__ == '__main__':
-    mode = sys.argv[1] if len(sys.argv) > 1 else 'all'
+def preflight(mode='all'):
+    if not __debug__:
+        raise RuntimeError('Verification requires Python assertions; remove -O/PYTHONOPTIMIZE')
     check_compile()
     check_audit_json()
     check_contracts(mode)
+    if mode == 'all':
+        subprocess.run([sys.executable, 'tests/test_geometry_and_hosiery.py', '--generator'],
+                       cwd=ROOT, check=True)
+        subprocess.run([sys.executable, '-m', 'unittest', 'tests.test_cut_review',
+                        'tests.test_packed_gate', 'tests.test_drape_probe'], cwd=ROOT, check=True)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('mode', nargs='?', choices=('all','a','b'), default='all')
+    preflight(parser.parse_args().mode)
