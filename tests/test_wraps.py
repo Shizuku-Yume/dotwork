@@ -251,10 +251,13 @@ class WrapTests(unittest.TestCase):
         pixels, masks = {}, {}
         for code in CODES:
             with self.subTest(code=code):
-                image = veil._atlas(code)
+                image, stitches = veil._atlas(code)
                 self.assertEqual((image.mode, image.size), ('RGBA', (1024, 1024)))
                 data = np.asarray(image)
                 outside, inside = data[64:472, :, 3], data[576:984, :, 3]
+                relief = np.asarray(stitches)[64:472]
+                self.assertTrue((relief[outside == 0] == 0).all())
+                self.assertGreater(relief[outside > 180].mean(), 160)
                 np.testing.assert_array_equal(inside == 0, outside == 0)
                 np.testing.assert_array_equal(inside, (7*outside.astype(np.uint16)+5)//10)
                 inner = data[115:425, 45:979, 3]

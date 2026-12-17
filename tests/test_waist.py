@@ -82,7 +82,7 @@ def profile(code, level, size=(540, 136)):
 
 
 def normalised_grey(code):
-    grey = np.asarray(waist.chart(code).convert('L'), dtype=float)
+    grey = np.asarray(waist.chart(code)[0].convert('L'), dtype=float)
     grey = grey[5:251:2, :256:2]
     grey -= grey.mean(axis=0, keepdims=True)  # remove flat dye & vertical trim
     return grey / np.sqrt(np.mean(grey**2))
@@ -226,7 +226,8 @@ class WaistTests(unittest.TestCase):
     def test_chart_texels_and_navy_silver_092(self):
         for code in sorted(waist.CODES):
             with self.subTest(code=code):
-                im = waist.chart(code)
+                im, stitches = waist.chart(code)
+                self.assertGreater(np.asarray(stitches)[:,:128].max(), 150)
                 self.assertEqual(im.size, (512, 256))
                 self.assertEqual(im.mode, 'RGBA')
                 pixels = np.asarray(im)
@@ -235,7 +236,7 @@ class WaistTests(unittest.TestCase):
                 self.assertTrue(np.all(rgba[:,3]==255))
                 self.assertGreater(np.asarray(im.convert('L'))[:,:128].std(), 17)
                 self.assertGreater(len(p), 0)
-        p = np.asarray(waist.chart('092'))[:,:128,:3]
+        p = np.asarray(waist.chart('092')[0])[:,:128,:3]
         base, bright = p[p[:,:,0]<70], p[p[:,:,0]>141]
         self.assertGreater(len(bright), 650)
         self.assertGreater((base.astype(float)[:,2]-base[:,0]).mean(), 27)

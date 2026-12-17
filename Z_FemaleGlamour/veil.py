@@ -423,7 +423,12 @@ def _atlas(code):
     # Round seven tenths once in byte space so a clear cell stays clear
     # and a one-count filament does not disappear from the lining.
     pixels[576:984, :, 3] = (7*alpha.astype('u2')+5)//10
-    return Image.fromarray(pixels)
+    # Only the embroidery projects above the open weave. Do not emboss holes.
+    stitches = np.zeros(pixels.shape[:2], 'u1')
+    thread[alpha == 0] = 0
+    stitches[64:472] = np.rint(thread*255)
+    stitches[576:984] = np.rint(thread*120)
+    return Image.fromarray(pixels), Image.fromarray(stitches)
 
 
 def piece(code, tabs, car_map):

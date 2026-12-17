@@ -294,8 +294,9 @@ _MOTIFS = {'petal': _petal, 'plume': _plume, 'brocade': _brocade,
 
 
 def chart(panels):
-    """RGBA atlas with seam at low V, matching the dedicated geometry UVs."""
+    """Paired colour and thread charts, with matching seam gutters."""
     atlas = Image.new('RGBA', _SIZE)
+    stitches = np.zeros(_SIZE[::-1], 'u1')
     for panel, (left, right) in zip(panels, _islands(len(panels))):
         _, style, dye, trim, opacity, pleats, _, _ = panel
         width = right-left-2*_PAD
@@ -322,4 +323,5 @@ def chart(panels):
         rgba = np.pad(np.rint(rgba).clip(0, 255).astype(np.uint8),
                       ((_PAD, _PAD), (_PAD, _PAD), (0, 0)), mode='edge')
         atlas.paste(Image.fromarray(rgba), (left, 0))
-    return atlas
+        stitches[:, left:right] = np.pad(np.rint(thread*255).astype('u1'), _PAD, mode='edge')
+    return atlas, Image.fromarray(stitches)

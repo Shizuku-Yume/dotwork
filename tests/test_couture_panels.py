@@ -134,7 +134,7 @@ class CoutureTests(unittest.TestCase):
                      alpha, folds, height, net)
                     for k, (joint, style, _, _, alpha, folds, height, net)
                     in enumerate(pieces()[:count])]
-            image = chart(data)
+            image, stitches = chart(data)
             self.assertEqual((image.mode, image.size), ('RGBA', (1024, 512)))
             rgba = np.asarray(image)
             uv = geometry(data, 4, SLOTS)[2]
@@ -145,6 +145,7 @@ class CoutureTests(unittest.TestCase):
                 x, y = (patch.min(0)*image.size).astype(int)
                 r, b = (patch.max(0)*image.size).astype(int)
                 region = rgba[y:b+1, x:r+1]
+                np.testing.assert_array_equal(np.asarray(stitches)[y:b+1,x:r+1][[0,-1]],255)
                 np.testing.assert_array_equal(region[[0, -1], :, 3], 255)
                 np.testing.assert_array_equal(region[:, [0, -1], 3], 255)
                 self.assertAlmostEqual(region[..., 3].min()/255, panel[4], delta=.003)
@@ -160,7 +161,7 @@ class CoutureTests(unittest.TestCase):
         # Same neutral dyes, sheen, opacity and pleat count: only stitches differ.
         data = [('Hip', style, '202020', 'e8e8e8', .45, 2, 3, net)
                 for _, style, *_, net in pieces()]
-        image = np.asarray(chart(data))
+        image = np.asarray(chart(data)[0])
         swatches = []
         for k, style in enumerate(STYLES):
             x = (k*1024)//6

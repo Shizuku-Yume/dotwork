@@ -270,10 +270,11 @@ def _embroidery(style, x, t, part):
 
 
 def chart(code):
-    """Return a 512×256 RGBA textile chart, four separate edge-padded bays."""
+    """RGBA and raised thread coverage in four edge-padded bays."""
     base, lining, yarn, motif = _TEXTILES[code]
     base, lining, yarn = [np.array(list(bytes.fromhex(c))) for c in (base, lining, yarn)]
     chart_px = np.zeros((256, 512, 4), dtype=np.uint8)
+    stitches = np.zeros(chart_px.shape[:2], 'u1')
     px, py = np.meshgrid(np.arange(128), np.arange(256))
     x = np.clip((px-4)/119, 0, 1)
     t = np.clip((py-4)/247, 0, 1)
@@ -293,4 +294,5 @@ def chart(code):
         bay = chart_px[:, part*128:(part+1)*128]
         bay[..., :3] = np.rint(np.clip(rgb, 0, 255)).astype(np.uint8)
         bay[..., 3] = 255
-    return Image.fromarray(chart_px)
+        stitches[:, part*128:(part+1)*128] = np.rint(255*strength)
+    return Image.fromarray(chart_px), Image.fromarray(stitches)

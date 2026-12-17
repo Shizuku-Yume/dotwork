@@ -392,7 +392,9 @@ class DrapeTests(unittest.TestCase):
         tab = sections()
         for code in CODES:
             with self.subTest(code=code):
-                image = skirts._atlas(code, look(code), tab)
+                image, stitches = skirts._atlas(code, look(code), tab)
+                self.assertGreater(np.asarray(stitches)[:,35:620].max(), 200)
+                self.assertEqual(np.asarray(stitches)[:,670:].max(), 0)
                 self.assertEqual((image.mode, image.size), ('RGBA', (1024, 1024)))
                 pixels = np.asarray(image)
                 self.assertGreater(np.ptp(pixels[75:980, 35:620, :3]), 30)

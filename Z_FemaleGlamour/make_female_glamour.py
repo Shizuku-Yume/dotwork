@@ -243,12 +243,19 @@ def bntx_inject_img(buf: bytearray, bntx_start: int, tex_name: str, img_rgba: Im
     with tempfile.TemporaryDirectory() as td:
         td_p = Path(td)
         mip_paths = []
+        normal_channels = base_img.split() if tex_name.endswith('_NM') else None
         for m in range(mips):
             mw, mh = max(1, w >> m), max(1, h >> m)
             if m == 0:
                 mi = base_img
             else:
-                mi = base_img.resize((mw, mh), Image.Resampling.LANCZOS)
+                if normal_channels is not None:
+                    # Alpha holds the second slope, not opacity. Premultiplication
+                    # during RGBA filtering would bend the first slope at seams.
+                    mi = Image.merge('RGBA', [c.resize((mw, mh), Image.Resampling.LANCZOS)
+                                              for c in normal_channels])
+                else:
+                    mi = base_img.resize((mw, mh), Image.Resampling.LANCZOS)
                 if binary_mip:
                     arr = np.asarray(mi, dtype=np.uint8).copy()
                     r = np.where(arr[:, :, 0] >= 108, 255, 0).astype(np.uint8)
@@ -933,8 +940,8 @@ def fill_constant_astc(buf: bytearray, start: int, name: str, rgba: tuple[int, .
 def _cloth_atlas(buf, start):
     """Repartition AC_024's three ASTC 8x8 images without moving BNTX data.
 
-    MU and NM are uniform. Trade their redundant rows for a double-width
-    colour/alpha chart, retaining all eleven mip pointers and relocations.
+    Reserve smaller MU and NM maps for the stitch relief and a double-width
+    colour/alpha chart, keeping the original mip count and relocations.
     """
     textures = bntx_find_brtis(buf,start)
     offset = textures['AC_024_BC']['mip_offs'][0]
@@ -1059,13 +1066,31 @@ def make_needle_heel_geometry(hx: float, hz: float, y_top: float, side: str, n_s
     return P_a, N_a, I_a, Ib, Wb, np.asarray(regs, np.int32)
 
 
+def _stitch_maps(stitches):
+    """Match the dress shader's packed slopes and low-sheen green channel."""
+    coverage = np.asarray(stitches, dtype='f') / 255
+    # Turn a flat run of satin fill into a raised rim, not a shiny plate.
+    # Each atlas region is a separate UV island. Don't light the packing cuts.
+    dv, du = np.gradient(coverage)
+    dv[127:129] = 0
+    du[128:, 511:513] = 0
+    normal = np.empty((*coverage.shape, 4), 'u1')
+    normal[..., :3] = np.rint(128 - 84*du)[..., None]
+    normal[..., 3] = np.rint(128 + 84*dv)
+    mask = np.empty_like(normal)
+    mask[..., 0] = 0
+    mask[..., 1] = np.rint(coverage * 32 + 48*np.hypot(du, dv))
+    mask[..., 2:] = 255
+    return Image.fromarray(normal), Image.fromarray(mask)
+
+
 def write_skinned_ac_shoe(
     new_name: str,
     carrier_bf: bytes,
     inv_bind_by_pal: dict[int, np.ndarray],
     lods_geom: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]],
     tex_bc: Image.Image,
-    *, matb: bytes | None = None, shadow_lods=None,
+    *, matb: bytes | None = None, shadow_lods=None, stitches: Image.Image | None = None,
 ):
     """Pack one skinned garment with all visible LODs and a matching shadow."""
     assert len(new_name) == 6 and new_name.startswith('AC_')
@@ -1180,12 +1205,16 @@ def write_skinned_ac_shoe(
     struct.pack_into('<H', bf, shd_sh['fshp_off'] + 0x58, len(used_bones))
 
     bntx_start = bf.find(b'BNTX')
-    if tex_bc.size == (2048,1024):
+    if stitches is not None:
+        if tex_bc.size != (2048,1024) or stitches.size != (1024,256):
+            raise ValueError('Garment colour and stitch charts do not match the carrier')
         _cloth_atlas(bf,bntx_start)
-    # Stock AC_024 / CD_023 cloth MU; the neutral packed normal has all four
-    # channels near 128, not the conventional RGB normal (128,128,255,255).
-    fill_constant_astc(bf, bntx_start, 'AC_024_MU', (0, 0, 255, 255))
-    fill_constant_astc(bf, bntx_start, 'AC_024_NM', (128, 128, 128, 128))
+        normal, mask = _stitch_maps(stitches)
+        bntx_inject_img(bf, bntx_start, 'AC_024_NM', normal)
+        bntx_inject_img(bf, bntx_start, 'AC_024_MU', mask)
+    else:
+        fill_constant_astc(bf, bntx_start, 'AC_024_MU', (0, 0, 255, 255))
+        fill_constant_astc(bf, bntx_start, 'AC_024_NM', (128, 128, 128, 128))
     bntx_inject_img(bf, bntx_start, 'AC_024_BC', tex_bc, quality='-medium')
 
     # --- 4. Rename AC_024 -> new_name in BFRES + BNTX + MATB ---

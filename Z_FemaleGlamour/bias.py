@@ -285,10 +285,11 @@ def _jacquard(draft, u, t, turn):
 
 
 def chart(code):
-    """RGBA 512×256; unused piece bays are transparent."""
+    """RGBA and raised thread coverage; unused bays stay blank."""
     base, contrast, thread, motif, repeat = _CLOTH[code]
     base,contrast,thread = [np.array(list(bytes.fromhex(c))) for c in (base,contrast,thread)]
     rgba = np.zeros((256,512,4),dtype=np.uint8)
+    stitches = np.zeros(rgba.shape[:2], 'u1')
     x,y = np.meshgrid(np.arange(128),np.arange(256))
     u,t = np.clip((x-4)/119,0,1),np.clip((y-4)/247,0,1)
     for part, draft in enumerate(_CUTS[code]):
@@ -308,4 +309,5 @@ def chart(code):
         bay = rgba[:,part*128:(part+1)*128]
         bay[:,:,:3] = np.rint(np.clip(fabric+(thread-fabric)*embroidery[...,None],0,255)).astype(np.uint8)
         bay[:,:,3] = 255
-    return Image.fromarray(rgba)
+        stitches[:,part*128:(part+1)*128] = np.rint(255*embroidery)
+    return Image.fromarray(rgba), Image.fromarray(stitches)

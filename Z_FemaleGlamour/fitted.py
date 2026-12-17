@@ -134,14 +134,19 @@ def _separate(code, p, normal, cloth, height):
         base[lower] = _mix(cloth[lower], body, covered)
         alpha[lower] = covered*np.maximum(border, low_density + (1-low_density)*np.maximum(.19*lining, .67*cord))
         yarn[lower] = cord
+    # Keep the cloth relief separate from the body shaping below.
+    stitches = np.maximum(yarn, embroidery) * np.minimum(1., alpha*2.)
+    stitches[alpha < .5/255] = 0
     figure.shade(code, p, base, height)
     outer = _mix(cloth.astype('f'), cm._rgb(look.trim), .76*yarn)
-    return cm._bytes(base), np.column_stack((cm._bytes(outer), np.rint(255*alpha).astype('u1')))
+    layer = np.column_stack((cm._bytes(outer), np.rint(255*alpha).astype('u1')))
+    return cm._bytes(base), layer, np.rint(255*stitches).astype('u1')
 
 
 def separate(code, indices, samples, gutter, rgb, height):
     # Use the CD UVs on both draws, including identical dilation across seams.
     pixels = np.zeros((2048*2048,4), 'u1')
+    stitches = np.zeros(len(pixels), 'u1')
     active = (samples[:,6]<.5) & (samples[:,1]>.725) & (samples[:,1]<1.345)
     rows = np.flatnonzero(active)
     for start in range(0, len(rows), 65536):
@@ -149,11 +154,14 @@ def separate(code, indices, samples, gutter, rgb, height):
         dst = indices[part]
         q = samples[part]
         relief = height[dst]
-        rgb[dst],pixels[dst] = _separate(code,q[:,:3],q[:,3:6],rgb[dst],relief)
+        rgb[dst],pixels[dst],stitches[dst] = _separate(code,q[:,:3],q[:,3:6],rgb[dst],relief)
         height[dst] = relief
     for dst,src in gutter:
         pixels[dst] = pixels[src]
-    return Image.fromarray(pixels.reshape(2048,2048,4))
+        stitches[dst] = stitches[src]
+    crop = (0,0,2048,1280)
+    return (Image.fromarray(pixels.reshape(2048,2048,4)).crop(crop),
+            Image.fromarray(stitches.reshape(2048,2048)).crop(crop))
 
 
 @cache
@@ -202,20 +210,27 @@ def write(g, code, buf, chart):
     # The usable donor charts end at v=.593. Keep their gutters and spend
     # the remaining two quadrants on the skirt and free drapery respectively.
     atlas = Image.new('RGBA',(2048,1024))
-    atlas.paste(chart.crop((0,0,2048,1280)).resize((2048,512),Image.Resampling.LANCZOS))
+    stitches = Image.new('L',(1024,256))
+
+    def place(pair, x, y, w, h):
+        colour, thread = pair
+        atlas.paste(colour.resize((w,h),Image.Resampling.LANCZOS),(x,y))
+        stitches.paste(thread.resize((w//2,h//4),Image.Resampling.LANCZOS),(x//2,y//4))
+
+    place(chart,0,0,2048,512)
     skirt = None
     if key in skirt_panels.BY_MODEL:
         skirt,image = skirt_panels.piece(code,tabs,slots)
     elif key in veil.BY_MODEL:
         skirt,image = veil.piece(code,tabs,slots)
     if skirt is not None:
-        atlas.paste(image.resize((1024,512),Image.Resampling.LANCZOS),(0,512))
+        place(image,0,512,1024,512)
     art = couture_panels.chart(panels)
     belt = _WAISTS.get(code)
     art_height = 304 if belt else 512
-    atlas.paste(art.resize((1024,art_height),Image.Resampling.LANCZOS),(1024,512))
+    place(art,1024,512,1024,art_height)
     if belt:
-        atlas.paste(belt.chart(code).resize((1024,192),Image.Resampling.LANCZOS),(1024,832))
+        place(belt.chart(code),1024,832,1024,192)
     names,palette,shapes = g.parse_bfres_all_lods(buf)
     dress = next(s for s in shapes if s['name'].endswith('_Dress__Mat_Dress'))
     skin = next(s for s in shapes if s['name'].endswith('_Body__Mat_Body'))
@@ -258,4 +273,4 @@ def write(g, code, buf, chart):
             shadows.append(_join(shadow_parts))
         lods.append(_join(parts))
     g.write_skinned_ac_shoe('AC_'+_ACCESSORIES[key],template,inv,lods,atlas,
-                            matb=material,shadow_lods=shadows)
+                            matb=material,shadow_lods=shadows,stitches=stitches)

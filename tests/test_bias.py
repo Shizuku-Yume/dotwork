@@ -82,7 +82,7 @@ def profile(code, level, size=(540, 136)):
 
 
 def normalised_grey(code):
-    grey = np.asarray(bias.chart(code).convert('L'), dtype=float)
+    grey = np.asarray(bias.chart(code)[0].convert('L'), dtype=float)
     grey = grey[5:251:2, :256:2]
     grey -= grey.mean(axis=0, keepdims=True)  # remove flat dye & vertical trim
     return grey / np.sqrt(np.mean(grey**2))
@@ -243,7 +243,8 @@ class BiasTests(unittest.TestCase):
     def test_chart_texels_and_light_rose_093(self):
         for code in sorted(bias.CODES):
             with self.subTest(code=code):
-                im = bias.chart(code)
+                im, stitches = bias.chart(code)
+                self.assertGreater(np.asarray(stitches)[:,:128].max(), 150)
                 self.assertEqual(im.size, (512, 256))
                 self.assertEqual(im.mode, 'RGBA')
                 pixels = np.asarray(im)
@@ -252,7 +253,7 @@ class BiasTests(unittest.TestCase):
                 self.assertTrue(np.all(rgba[:,3]==255))
                 self.assertGreater(np.asarray(im.convert('L'))[:,:128].std(), 17)
                 self.assertGreater(len(p), 0)
-        p = np.asarray(bias.chart('093'))[:,:128,:3].astype(float)
+        p = np.asarray(bias.chart('093')[0])[:,:128,:3].astype(float)
         r,g,b = p.mean(axis=(0,1))
         self.assertGreater(r-g, 43)
         self.assertGreater(b-g, 20)

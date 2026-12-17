@@ -771,8 +771,8 @@ def _atlas(code, look, tab):
         trim = cm._textile(s, look.trim, 'satin').reshape(a.shape + (3,))
         thread = None
         if not inset:
+            thread = np.zeros(a.shape, np.float32)
             if code == '041':
-                thread = np.zeros(a.shape, np.float32)
                 trim = .55 * trim + .45 * cm._rgb('743452')
             cloth = skirt_art.decorate(code, a, t, cloth, trim, 1000*relief, thread)
         d = np.minimum(np.abs(y - hy), np.abs(_topline(code, a) - y))
@@ -792,9 +792,12 @@ def _atlas(code, look, tab):
     mu_l, mv_l, a_ln, _, _ = chart(.65, .97, look.lining,
                                    look.lining_fabric, _LINING_IN, '')
 
+    stitches = np.zeros((size, size), 'u1')
+    stitches[np.ix_(mv, mu_s)] = np.rint(255*thread)
+    stitches = Image.fromarray(stitches)
     if code != '041':
         return Image.fromarray(np.rint(np.clip(rgb, 0, 255))
-                               .astype('u1')).convert('RGBA')
+                               .astype('u1')).convert('RGBA'), stitches
 
     alpha = np.full((size, size), 255., np.float32)
     # Lower ~half of the overlay: variable transparent mesh (15-30%) with a
@@ -810,7 +813,7 @@ def _atlas(code, look, tab):
     alpha[np.ix_(mv_l, mu_l)] = (.24 + .05 * np.sin(9 * a_ln)) * 255.
     rgba = np.concatenate((rgb, alpha[:, :, None]), axis=2)
     return Image.fromarray(np.rint(np.clip(rgba, 0, 255)).astype('u1'),
-                           'RGBA')
+                           'RGBA'), stitches
 
 
 def carrier_tables(g, carrier, inv):
