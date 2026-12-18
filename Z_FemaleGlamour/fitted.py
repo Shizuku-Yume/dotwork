@@ -273,4 +273,4 @@ def write(g, code, buf, chart):
             shadows.append(_join(shadow_parts))
         lods.append(_join(parts))
     g.write_skinned_ac_shoe('AC_'+_ACCESSORIES[key],template,inv,lods,atlas,
-                            matb=material,shadow_lods=shadows,stitches=stitches)
+                            matb=material,shadow_lods=shadows,cloth_maps=g._stitch_maps(stitches))

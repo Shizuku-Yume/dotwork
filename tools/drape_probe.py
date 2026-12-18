@@ -201,13 +201,17 @@ def _panel(data, code, failures, review):
         review.append('unsupported sag panel layout: pinned seam band missing or covers the panel')
         return None
     initial = .5*(p[v[:half]]+p[v[half:]])
+    return _sag(initial, outer, pins, failures)
+
+
+def _sag(initial, outer, pins, failures):
     try:
         sag = relax(initial,outer,pins)
     except ValueError as e:
         failures.append(f'sag probe: {e}')
         return None
     shift = np.linalg.norm(sag-initial,axis=1)
-    result = {'vertices': int(half), 'pinned': int(pins.sum()),
+    result = {'vertices': len(initial), 'pinned': int(pins.sum()),
               'anchor_error_mm': _f(1000*shift[pins].max()),
               'displacement_mm': _f(1000*shift.max()),
               'strain_pct': _pct(stress(initial,sag,outer))}
@@ -246,7 +250,7 @@ def _seal(report):
     return report
 
 
-def run(code, root, baseline_root=None):
+def run(code, root, baseline_root=None, *, panels=None):
     """Gate one packed garment. Returns the JSON-safe report dict."""
     code, root = str(code), Path(root)
     report = {'code': code, 'accessory': None, 'ok': False,
@@ -278,7 +282,20 @@ def run(code, root, baseline_root=None):
         if level == 0:
             if not np.array_equal(data['p'], swing(data, pivots, 0)):
                 failures.append('zero-degree stride moved rest positions')
-            report['panel'] = _panel(data, code, failures, review)
+            if panels is None:
+                report['panel'] = _panel(data, code, failures, review)
+            elif not panels:
+                review.append('No supported lined panel for a pinned sag sample')
+            else:
+                samples = []
+                for offset, half in panels:
+                    p = data['p'][offset:offset+2*half].astype(float)
+                    mid = .5*(p[:half] + p[half:])
+                    tris = data['f'].astype(int) - offset
+                    outer = tris[((tris >= 0) & (tris < half)).all(axis=1)]
+                    v = data['uv'][offset:offset+half, 1]
+                    samples.append(_sag(mid, outer, v <= v.min()+PIN_BAND_UV, failures))
+                report['panel'] = samples
     _motion_verdict(report['lods'], failures, review)
     if baseline_root is not None and not failures:
         braw, bhost = _load(Path(baseline_root), code, ac)

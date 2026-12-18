@@ -160,7 +160,7 @@ def _atlas(g):
     return indices, samples, gutter
 
 
-def _maps(g, code):
+def _maps(g, code, base_layer=None):
     indices, samples, gutter = _atlas(g)
     rgb = np.empty((2048*2048, 3), 'u1')
     height = np.zeros(2048*2048,'f')
@@ -169,6 +169,9 @@ def _maps(g, code):
         part = samples[i:i+131072]
         xyz, normal = part[:,:3], part[:,3:6]
         take = indices[i:i+len(part)]
+        if base_layer is not None:
+            rgb[take], height[take] = base_layer(code, xyz, normal, part[:,6] > .5)
+            continue
         active = (part[:,6]<.5) & (xyz[:,1]<1.345)
         dst = take[active]
         h = np.empty(len(dst),'f')
@@ -177,7 +180,8 @@ def _maps(g, code):
         if code in tailoring.GLOVES or code in tailoring.SLEEVES:
             hand = (part[:,6]>.5) & (np.abs(xyz[:,0])>.17)
             rgb[take[hand]],height[take[hand]] = tailoring.arm_fabric(code,xyz[hand])
-    yield 'Lace', fitted.separate(code,indices,samples,gutter,rgb,height)
+    if base_layer is None:
+        yield 'Lace', fitted.separate(code,indices,samples,gutter,rgb,height)
     for dst,src in gutter:
         rgb[dst] = rgb[src]
         height[dst] = height[src]
@@ -343,7 +347,7 @@ def _pack(g, buf, shape, li, level, faces, remap, inv, shoe, colors=None, *, cor
     struct.pack_into('<f',buf,shape['rad_ptr']+4*li,rad)
 
 
-def fit(g,buf,code,bones,palette,shapes,shoe):
+def fit(g,buf,code,bones,palette,shapes,shoe, *, base_layer=None):
     bo = buf.index(b'BNTX')
     key = f'CD_{code}_BC'
     if code in NATIVE:
@@ -391,7 +395,7 @@ def fit(g,buf,code,bones,palette,shapes,shoe):
     tailoring.fit(code,silhouette[0])
     _pack(g,buf,shadow,0,silhouette,level[3],remap,inv,shoe,corrections=corrections)
     textures = g.bntx_find_brtis(buf,bo)
-    for suffix,image in _maps(g,code):
+    for suffix,image in _maps(g,code,base_layer):
         if suffix == 'Lace':
             fitted.write(g,code,buf,image)
             continue

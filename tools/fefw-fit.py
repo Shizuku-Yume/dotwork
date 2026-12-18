@@ -128,13 +128,15 @@ def view(parts, angle, width=640, height=800):
     return out.reshape(2*height, width, 3).astype('u1')
 
 
-def fit(codes, baseline, refine):
+def fit(codes, baseline, refine, atelier=None):
     routes = {mid[3:]:g.fitted._ACCESSORIES[mid] for mid in sorted(g.PERSONAL-g.NATIVE)}
     unknown = set(codes) - routes.keys()
     if unknown:
         raise SystemExit(f'Not a custom outfit: {sorted(unknown)}')
     if refine < 0 or (refine and not os.environ.get('FEFW_BPY_PYTHON')):
         raise SystemExit('Positive --refine needs FEFW_BPY_PYTHON')
+    if atelier and (refine or not os.environ.get('FEFW_BPY_PYTHON')):
+        raise SystemExit('--atelier needs FEFW_BPY_PYTHON and authors its own five LODs; omit --refine')
     verify_mod.preflight()
     work = Path(mkdtemp(prefix='fit-', dir='/tmp'))
     g.OUT_ROMFS = work / 'romfs'
@@ -150,11 +152,18 @@ def fit(codes, baseline, refine):
     # Reject an incompatible baseline before building any candidate meshes.
     refs = cut_review.read_baseline(baseline,routes)
     assets, outfits, masks = {}, {}, {}
+    base_layer = None
+    if atelier:
+        import outfit_pack
+        base_layer = outfit_pack.base_layer
     for code in dict.fromkeys(codes):
         body = 'CD_'+code
         ac, shoe = routes[code], shoes[body]
-        if not g.patch_female_cd_model(body, shoe=shoe):
+        if not g.patch_female_cd_model(body, shoe=shoe, base_layer=base_layer):
             raise FileNotFoundError(body)
+        panels = None
+        if atelier:
+            panels = outfit_pack.build(code, study=atelier=='study')
         if 'AC_'+shoe not in assets:
             g.write_skinned_ac_shoe('AC_'+shoe, template, inv, g.couture_shoes.build(g, shoe), g.make_shoe_atlas(shoe))
         if refine:
@@ -165,11 +174,12 @@ def fit(codes, baseline, refine):
         parts = [part for key in keys for part in packed(key, assets)]
         outer, = [part for part in parts if part[-1] is not None]
         masks[code] = cut_review.silhouette(outer[0],outer[3])
-        motion = drape_probe.run(code,g.OUT_ROMFS,baseline_root=baseline)
+        motion = drape_probe.run(code,g.OUT_ROMFS,baseline_root=baseline,panels=panels)
         if not motion['ok']:
             raise ValueError(f"{body} motion: {motion['failures']}")
         image = f'{code}-fit.png'
-        Image.fromarray(np.hstack([view(parts, angle) for angle in (0,90,180)])).save(work/image)
+        angles = (0,45,90,135,180,225,270,315) if atelier else (0,90,180)
+        Image.fromarray(np.hstack([view(parts, angle) for angle in angles])).save(work/image)
         outfits[code] = dict(assets=keys, sheet=image, motion=motion, visual='pending')
         del parts, outer
     comparisons = cut_review.compare(masks,refs,work)
@@ -193,5 +203,6 @@ if __name__ == '__main__':
     parser.add_argument('codes', nargs='+')
     parser.add_argument('--baseline', type=Path, default=mod/'romfs')
     parser.add_argument('--refine', type=int, default=0)
+    parser.add_argument('--atelier', choices=('study','look'))
     args = parser.parse_args()
-    fit(args.codes,args.baseline,args.refine)
+    fit(args.codes,args.baseline,args.refine,args.atelier)

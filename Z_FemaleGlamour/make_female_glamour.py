@@ -1090,7 +1090,7 @@ def write_skinned_ac_shoe(
     inv_bind_by_pal: dict[int, np.ndarray],
     lods_geom: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]],
     tex_bc: Image.Image,
-    *, matb: bytes | None = None, shadow_lods=None, stitches: Image.Image | None = None,
+    *, matb: bytes | None = None, shadow_lods=None, cloth_maps: tuple[Image.Image, Image.Image] | None = None,
 ):
     """Pack one skinned garment with all visible LODs and a matching shadow."""
     assert len(new_name) == 6 and new_name.startswith('AC_')
@@ -1205,11 +1205,11 @@ def write_skinned_ac_shoe(
     struct.pack_into('<H', bf, shd_sh['fshp_off'] + 0x58, len(used_bones))
 
     bntx_start = bf.find(b'BNTX')
-    if stitches is not None:
-        if tex_bc.size != (2048,1024) or stitches.size != (1024,256):
-            raise ValueError('Garment colour and stitch charts do not match the carrier')
+    if cloth_maps is not None:
+        normal, mask = cloth_maps
+        if tex_bc.size != (2048,1024) or normal.size != (1024,256) or mask.size != normal.size:
+            raise ValueError('Garment colour, normal and sheen charts do not match the carrier')
         _cloth_atlas(bf,bntx_start)
-        normal, mask = _stitch_maps(stitches)
         bntx_inject_img(bf, bntx_start, 'AC_024_NM', normal)
         bntx_inject_img(bf, bntx_start, 'AC_024_MU', mask)
     else:
@@ -1313,7 +1313,7 @@ def pitch_model(buf, bones, m2b, shapes):
 
 def patch_female_cd_model(mid: str, strip_shoes: bool = True,
                           has_bare_feet: bool = True,
-                          shoe: str | None = None) -> bool:
+                          shoe: str | None = None, *, base_layer=None) -> bool:
     boot_cover = couture_shoes.cover_height(shoe)
     riding_boot = boot_cover > .40
     kind, code = mid.split('_', 1)
@@ -1323,7 +1323,7 @@ def patch_female_cd_model(mid: str, strip_shoes: bool = True,
     buf = bytearray(zstd.decompress(src.read_bytes()))
     bones, m2b, shapes = parse_bfres_all_lods(buf)
     if mid in PERSONAL:
-        wardrobe.fit(sys.modules[__name__], buf, code, bones, m2b, shapes, shoe)
+        wardrobe.fit(sys.modules[__name__], buf, code, bones, m2b, shapes, shoe, base_layer=base_layer)
         out = OUT_ROMFS / src.relative_to(BASE_ROMFS)
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_bytes(zstd.compress(buf))
