@@ -316,7 +316,8 @@ def build(code, root, mod_root, ac_mode, clip_path, frame_arg, out):
     root = Path(root)
     files = {}
     cd_path = root / f'Character/CD/{code}/CD_{code}.bfres.zst'
-    files['CD'] = cd_path
+    edited = mod_root / cd_path.relative_to(root)
+    files['CD'] = edited if edited.is_file() else cd_path
     for kind in ('HD', 'HR'):
         hit = sorted(root.glob(f'Character/{kind}/{code}*/{kind}_{code}*.bfres.zst'))
         if not hit:
@@ -337,6 +338,8 @@ def build(code, root, mod_root, ac_mode, clip_path, frame_arg, out):
     matbs = {}
     for k, p in files.items():
         mb = p.with_name(p.name.replace('.bfres.zst', '.matb.zst'))
+        if k == 'CD' and not mb.is_file():
+            mb = cd_path.with_name('CD_' + code + '.matb.zst')
         matbs[k] = _zst(mb) if mb.is_file() else None
 
     # --- merged skeleton: CD file order first, aux joints appended ---------

@@ -9,12 +9,11 @@ import ac_mesh
 
 
 def silhouette(p, f):
-    # A front and a rear orthographic mask are identical up to reflection.
-    # Use a diagonal instead, so a front flap and a rear tail differ.
+    # Front and rear are mirrors, but both diagonals matter on a biased cut.
     size = 256
-    plate = Image.new('1', (3*size, size))
+    plate = Image.new('1', (4*size, size))
     y = np.rint((1.60 - p[:,1])*size/1.65).astype(int)
-    for column, theta in enumerate((0, np.pi/4, np.pi/2)):
+    for column, theta in enumerate((0, np.pi/4, np.pi/2, 3*np.pi/4)):
         x = p[:,0]*np.cos(theta) + p[:,2]*np.sin(theta)
         x = np.rint(size*(.5 + x/1.65)).astype(int)
         mask = Image.new('1', (size,size))
@@ -43,7 +42,7 @@ def compare(candidates, baseline, work):
             flags.append(f'Close outline match: {nearest}; inspect panel structure')
         # Three rows: old, proposed, nearest. Keep masks unlit and texture-free.
         name = f'{code}-cuts.png'
-        Image.fromarray(np.vstack((baseline[code],current,peers[nearest]))).save(work/name)
+        Image.fromarray(~np.vstack((baseline[code],current,peers[nearest]))).save(work/name)
         results[code] = dict(baseline_iou=round(same,5), nearest=nearest,
                              nearest_iou=round(best,5), sheet=name, review=flags)
     return results
