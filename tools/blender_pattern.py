@@ -41,6 +41,18 @@ def _section(triangles, height):
 def _torso(pieces, height):
     if not pieces:
         raise ValueError(f'Body has no fitting section at Y={height:.3f}')
+    # Below the crotch the two thighs are disconnected. Selecting only the
+    # larger cross-section shifts the entire skirt over one leg.
+    if height < .87 and len(pieces) > 1:
+        legs = [p for p in pieces if abs(p[:,0].mean()) < .195]
+        if len(legs) > 1:
+            return np.concatenate(legs)
+    # Removing the arm triangles also separates the front and back arcs
+    # above the armpits. Both cross the spine; neither is a full outline.
+    if height > 1.20 and len(pieces) > 1:
+        trunk = [p for p in pieces if p[:,0].min() < 0 < p[:,0].max()]
+        if len(trunk) > 1:
+            return np.concatenate(trunk)
     # At waist/hip height the torso is the broad contour, not a hand or arm.
     return max(pieces, key=lambda p: np.prod(np.ptp(p, axis=0)))
 

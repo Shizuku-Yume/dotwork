@@ -83,7 +83,10 @@ def check_contracts(track: str = 'all') -> None:
         layers = [*skirt_panels.BY_MODEL.items(), *veil.BY_MODEL.items(), *fitted.BY_MODEL.items()]
         assert {key for key,_ in layers} == {'CD_'+c for c in wardrobe.CONTINUOUS}
         assert len({ac for _,ac in layers}) == len(layers) == len(wardrobe.CONTINUOUS)
-        assert set(fitted.PANELS) == set(figure._PROFILES) == set(fitted._CUTS) == wardrobe.CONTINUOUS
+        assert set(fitted.PANELS) == set(fitted._CUTS) == wardrobe.CONTINUOUS
+        assert set(figure._PROFILES) == EXPECTED_ADULT
+        assert {mid[3:] for mid in fitted._ACCESSORIES} == EXPECTED_ADULT
+        assert len(set(fitted._ACCESSORIES.values())) == len(EXPECTED_ADULT)
         import make_female_glamour as g
         stock = {'CD_114','CD_114y','CD_145','BD_221','BD_228c'}
         native = {'CD_'+code for code in ('025','033','036','039','044','048')}

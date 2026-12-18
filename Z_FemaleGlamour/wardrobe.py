@@ -18,6 +18,7 @@ import couture_shoes
 import daywear
 import native_fit
 import pattern_cut
+import prosthesis
 import surface_colors
 import underlayers
 import fitted
@@ -223,6 +224,7 @@ def _palette(g, buf, bones, palette, shadow):
     free = (i for i,bone in enumerate(palette[:smooth]) if '_Cloth' in bones[bone])
     remap = np.zeros(256, 'u1')
     inverses = {}
+    retired = set()
     for src,name in names.items():
         if name not in slots:
             dst = next(free)
@@ -234,6 +236,7 @@ def _palette(g, buf, bones, palette, shadow):
             buf[inv+48*dst:inv+48*(dst+1)] = matrix[:3].tobytes()
             palette[dst] = bone
             slots[name] = dst
+            retired.add(dst)
         dst = slots[name]
         remap[src] = dst
         inverses[dst] = np.frombuffer(buf,'<f4',12,inv+48*dst).reshape(3,4)
@@ -253,7 +256,8 @@ def _palette(g, buf, bones, palette, shadow):
         target = inverses[slot]
         if not np.array_equal(source[:3],target):
             corrections[slot] = np.linalg.solve(target[:,:3],source[:3]-target)
-    return remap, inverses, corrections
+    src_by_name = {name:src for src,name in names.items()}
+    return remap, inverses, corrections, src_by_name, retired
 
 
 def _fits(ld, faces):
@@ -350,8 +354,9 @@ def _pack(g, buf, shape, li, level, faces, remap, inv, shoe, colors=None, *, cor
 def fit(g,buf,code,bones,palette,shapes,shoe, *, base_layer=None):
     bo = buf.index(b'BNTX')
     key = f'CD_{code}_BC'
-    if code in NATIVE:
+    if code in NATIVE and (base_layer is None or code in daywear.CODES):
         native_fit.fit(g,sys.modules[__name__],buf,code,bones,palette,shapes,shoe)
+        daywear.sculpt(g,sys.modules[__name__],buf,code,bones,palette,shapes)
         # Dye the intact garment, preserving its folds and material detail.
         image = g.bntx_decode_img(buf,key,bo)
         pixels = np.array(image)
@@ -371,16 +376,27 @@ def fit(g,buf,code,bones,palette,shapes,shoe, *, base_layer=None):
     skin = next(s for s in shapes if s['name'].endswith('_Body__Mat_Body'))
     dress = next(s for s in shapes if s['name'].endswith('_Dress__Mat_Dress'))
     shadow = next(s for s in shapes if s['name'].startswith('ShadowModel__'))
-    remap, inv, corrections = _palette(g,buf,bones,palette,shadow)
+    # V10 keeps a model's canon prosthesis; the V9 default still retires it.
+    props = prosthesis.props(shapes) if base_layer is not None else []
+    retired_names = {s['name'] for s in props}
+    remap, inv, corrections, src_by_name, retired = _palette(g,buf,bones,palette,shadow)
+    for prop in props:
+        held = prosthesis.slots_used(g, buf, prop)
+        if held & retired:
+            raise ValueError(
+                f"{prop['name']}: live matrix slots {sorted(held & retired)} reclaimed")
     for sh in shapes:
+        if sh['name'] in retired_names:
+            continue
         for ld in sh['lods']:
             np.frombuffer(buf,('u1','<u2','<u4')[ld['idx_fmt']],ld['idx_cnt'],ld['idx_off']).fill(0)
     for sh in (skin,dress,shadow):
         struct.pack_into('<Q',buf,sh['fshp_off']+0x20,shadow['bone_ptr'])
         struct.pack_into('<H',buf,sh['fshp_off']+0x58,len(inv))
     levels = _detailed(g)
-    if code == '022':
-        levels = [pattern_cut.single_shoulder(level) for level in levels]
+    # The donor's right arm must not double a prosthesis or the canon stump.
+    if code == '022' or any(prosthesis.replaces_right_arm(s) for s in props):
+        levels = prosthesis.amputate(levels)
     if base_layer is None:
         panels = [tailoring.cut(code, level) for level in levels]
     else:
@@ -394,10 +410,16 @@ def fit(g,buf,code,bones,palette,shapes,shoe, *, base_layer=None):
         tailoring.fit(code,level[0])
         _pack(g,buf,skin,j,level,body,remap,inv,shoe,corrections=corrections)
         _pack(g,buf,dress,j,level,cloth,remap,inv,shoe,corrections=corrections)
-    level = next(l for l in levels if _fits(shadow['lods'][0],l[3]))
-    silhouette = (level[0].copy(), *level[1:])
-    tailoring.fit(code,silhouette[0])
-    _pack(g,buf,shadow,0,silhouette,level[3],remap,inv,shoe,corrections=corrections)
+    if props:
+        silhouette, faces = prosthesis.shadow_level(
+            g, buf, levels, props, shadow['lods'][0], src_by_name, bones, palette,
+            tailor=lambda p: tailoring.fit(code, p))
+    else:
+        level = next(l for l in levels if _fits(shadow['lods'][0],l[3]))
+        silhouette = (level[0].copy(), *level[1:])
+        tailoring.fit(code,silhouette[0])
+        faces = silhouette[3]
+    _pack(g,buf,shadow,0,silhouette,faces,remap,inv,shoe,corrections=corrections)
     textures = g.bntx_find_brtis(buf,bo)
     for suffix,image in _maps(g,code,base_layer):
         if suffix == 'Lace':

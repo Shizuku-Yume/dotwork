@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """Gate a single-layer, standard bind-pose CD surface from a packed RomFS.
 
+Intentional prop draws (``__Mat_Prop`` shapes such as the canon prosthesis)
+are checked on their own: they must be live, finite and correctly skinned,
+but their open seams and separate islands are by design.
+
 Uses the repository's BFRES reader (and thus its normal Python 3.14/NumPy/Pillow
 environment). No donor files, renderer, or generator execution is required.
 """
@@ -16,6 +20,7 @@ import sys
 import numpy as np
 
 
+PROP_SUFFIX = '__Mat_Prop'
 WELD_SCALE = 10_000  # metre coordinates -> 0.1 mm grid
 NECK_Y = 1.40
 WEIGHT_TOL = 1 / 255 + 1e-6  # permit one UNORM8 step across differently packed shapes
@@ -62,11 +67,14 @@ def leg_coverage(points, faces, side):
     return covered, LEG_TOP
 
 
-def check_lod(parts, bones, matrix_to_bone):
+def check_lod(parts, bones, matrix_to_bone, *, surface=True):
     """Return geometry failures for one LOD after merging all visible parts.
 
     A part is (shape name, positions, triangle indices, palette indices,
     weights). Only vertices reached by non-padding tris are inspected.
+    With ``surface=False`` the part is an intentional prop: its open seams,
+    welded-duplicate LOD collapse and separate islands are by design, so only
+    indices, positions, weights and weld weight consistency are enforced.
     """
     welded = {}
     points = []
@@ -131,6 +139,11 @@ def check_lod(parts, bones, matrix_to_bone):
 
     if not faces:
         return errors + ['no live visible triangles']
+    if not surface:
+        # A prop is an intentional island: coarse LODs legitimately weld
+        # collapse, so only the structural vertex and seam-weight checks
+        # above apply.
+        return errors
     points = np.asarray(points, dtype=np.float64) / WELD_SCALE
     face_xyz = points[np.asarray(faces)]
     cross = np.cross(face_xyz[:, 1] - face_xyz[:, 0], face_xyz[:, 2] - face_xyz[:, 0])
@@ -195,13 +208,15 @@ def load_reader():
 def check_model(buf, reader):
     bones, palette, shapes = reader.parse_bfres_all_lods(buf)
     visible = [s for s in shapes if 'shadow' not in s['name'].casefold()]
+    props = [s for s in visible if s['name'].endswith(PROP_SUFFIX)]
+    merged = [s for s in visible if not s['name'].endswith(PROP_SUFFIX)]
     count = max((len(s['lods']) for s in visible), default=0)
     if not count:
         yield None, ['no non-Shadow LODs']
     for li in range(count):
         parts = []
         errors = []
-        for sh in visible:
+        for sh in merged:
             if li >= len(sh['lods']):
                 continue
             try:
@@ -209,7 +224,20 @@ def check_model(buf, reader):
                 parts.append((sh['name'], p, tris, idx, w))
             except (ValueError, KeyError, IndexError, OverflowError, struct.error) as exc:
                 errors.append(f"{sh['name']}: cannot read geometry: {exc}")
-        yield li, errors + check_lod(parts, bones, palette)
+        errors += check_lod(parts, bones, palette)
+        for sh in props:
+            # The prop is an intentional island: it still must be alive,
+            # finite and correctly skinned on every level.
+            if li >= len(sh['lods']):
+                continue
+            try:
+                p, _, _, tris, idx, w = reader.read_lod_geom(buf, sh, li)
+            except (ValueError, KeyError, IndexError, OverflowError, struct.error) as exc:
+                errors.append(f"{sh['name']}: cannot read geometry: {exc}")
+                continue
+            errors += (f"{sh['name']}: {e}" for e in
+                       check_lod([(sh['name'], p, tris, idx, w)], bones, palette, surface=False))
+        yield li, errors
 
 
 def main(argv=None):

@@ -372,8 +372,6 @@ def crc32_ascii(s: str) -> int:
 
 def matb_rename_and_fix_hashes(matb: bytearray, old_model: str, new_model: str):
     assert len(old_model) == len(new_model)
-    old_id = old_model.split('_', 1)[1]
-    new_id = new_model.split('_', 1)[1]
     tail = 13
     delta = (zlib.crc32(old_model.encode('ascii') + bytes(tail)) ^
              zlib.crc32(new_model.encode('ascii') + bytes(tail))) & 0xFFFFFFFF
@@ -390,15 +388,17 @@ def matb_rename_and_fix_hashes(matb: bytearray, old_model: str, new_model: str):
             if matb[p + 52] == 0:
                 e = matb.index(0, p + 4, p + 44)
                 tname = bytes(matb[p + 4 : e]).decode('ascii')
+                # The first hash identifies the containing model even for
+                # embedded sets named EvilArm or CDAcc rather than CD_NNN.
+                model_hash, set_hash = struct.unpack_from('<II', matb, p + 44)
+                struct.pack_into('<I', matb, p + 44, model_hash ^ delta)
                 if tname.startswith(old_model + '_'):
                     new_tname = new_model + tname[len(old_model):]
                     matb[p + 4 : p + 4 + len(new_tname)] = new_tname.encode('ascii')
-                    us = new_tname.rfind('_')
-                    new_set = new_tname[:us]
-                    old_set = new_set[:-len(new_id)] + old_id
-                    a, bb = struct.unpack_from('<II', matb, p + 44)
-                    assert bb == crc32_ascii(old_set)
-                    struct.pack_into('<II', matb, p + 44, (a ^ delta) & 0xFFFFFFFF, crc32_ascii(new_set))
+                    old_set = tname.rsplit('_', 1)[0]
+                    new_set = new_tname.rsplit('_', 1)[0]
+                    assert set_hash == crc32_ascii(old_set)
+                    struct.pack_into('<I', matb, p + 48, crc32_ascii(new_set))
                     patched += 1
             p += 128
         o = p + 20 * no + 36 * ng
@@ -1114,15 +1114,13 @@ def write_skinned_ac_shoe(
     vis_sh = next(s for s in shapes if 'Shadow' not in s['name'])
     shd_sh = next(s for s in shapes if 'Shadow' in s['name'])
 
-    # --- 1. Fill Visible Shape (5 LODs, 4-influence stride 48) ---
+    def store(vb, ld, name, fmt, count, values):
+        stride = vb['stride']
+        start = vb['file_off'] + ld['first_v']*stride + vb['attrs'][name][1]
+        view = np.ndarray((len(values),count),fmt,bf,start,(stride,np.dtype(fmt).itemsize))
+        view[:] = values
+
     vb = vis_sh['vb']
-    stride = vb['stride']
-    attrs = vb['attrs']
-    oW, oP, oN, oT, oI, oU, oC = (
-        attrs['_w0'][1], attrs['_p0'][1], attrs['_n0'][1], attrs['_t0'][1],
-        attrs['_i0'][1], attrs['_u0'][1], attrs['_c0'][1],
-    )
-    dress_color = bytes((128, 51, 0, 255))  # CD_405a / CD_025 dress vertex channels
     box_cursor = vis_sh['box_ptr']
     for li, ld in enumerate(vis_sh['lods']):
         v_budget = ld['end_v'] - ld['first_v']
@@ -1137,21 +1135,18 @@ def write_skinned_ac_shoe(
         P_l, N_l, UV_l, I_l, Ib_l, Wb_l = chosen
         T_l, hand_l = compute_smooth_tangents(P_l, N_l, UV_l, I_l)
 
-        for v in range(len(P_l)):
-            at = vb['file_off'] + (ld['first_v'] + v) * stride
-            struct.pack_into('<ffff', bf, at + oW, float(Wb_l[v,0]), float(Wb_l[v,1]), float(Wb_l[v,2]), float(Wb_l[v,3]))
-            struct.pack_into('<fff', bf, at + oP, float(P_l[v,0]), float(P_l[v,1]), float(P_l[v,2]))
-            struct.pack_into('<I', bf, at + oN, pack_snorm10(N_l[v], 0))
-            struct.pack_into('<I', bf, at + oT, pack_snorm10(T_l[v], int(hand_l[v])))
-            bf[at + oI : at + oI + 4] = bytes(Ib_l[v])
-            bf[at + oU : at + oU + 4] = np.array([UV_l[v,0], UV_l[v,1]], dtype=np.float16).tobytes()
-            bf[at + oC : at + oC + 4] = dress_color
+        store(vb, ld, '_w0', '<f4', 4, Wb_l)
+        store(vb, ld, '_p0', '<f4', 3, P_l)
+        store(vb, ld, '_n0', '<u4', 1, wardrobe._frame(N_l,0)[:,None])
+        store(vb, ld, '_t0', '<u4', 1, wardrobe._frame(T_l,hand_l.astype('u4'))[:,None])
+        store(vb, ld, '_i0', 'u1', 4, Ib_l)
+        store(vb, ld, '_u0', '<f2', 2, UV_l)
+        store(vb, ld, '_c0', 'u1', 4, np.broadcast_to((128,51,0,255),(len(P_l),4)))
 
         assert ld['idx_fmt'] == 1
-        flat_i = I_l.ravel().astype(np.uint16)
-        padded = np.zeros(ld['idx_cnt'], dtype=np.uint16)
-        padded[:len(flat_i)] = flat_i
-        bf[ld['idx_off'] : ld['idx_off'] + ld['idx_cnt'] * 2] = padded.tobytes()
+        indices = np.frombuffer(bf,'<u2',ld['idx_cnt'],ld['idx_off'])
+        indices[:I_l.size] = I_l.ravel()
+        indices[I_l.size:] = 0
 
         # Update exact FSHP submesh + whole-mesh AABB & bounding radius for this LOD
         ctr, ext, rad = compute_smooth_bounds(P_l, I_l, Ib_l, Wb_l, inv_bind_by_pal)
@@ -1183,26 +1178,21 @@ def write_skinned_ac_shoe(
     if shd_geom is None:
         raise RuntimeError(f'{new_name} ShadowModel exceeds budget ({sv_budget}v / {st_budget}t)!')
     Ps, Ns, _, Is, Ibs, Wbs = shd_geom
-    sattrs = svb['attrs']
-    soP, soW, soI = sattrs['_p0'][1], sattrs['_w0'][1], sattrs['_i0'][1]
-    s_stride = svb['stride']
-    # Renormalize top-2 weights for 2-influence shadow vertex buffer
-    W2 = Wbs[:, :2].copy()
-    ws = W2.sum(axis=1, keepdims=True)
-    W2 = np.where(ws > 1e-6, W2 / np.where(ws > 1e-6, ws, 1.0), np.array([[1.0, 0.0]], np.float32))
-    for v in range(len(Ps)):
-        at = svb['file_off'] + (sld['first_v'] + v) * s_stride
-        struct.pack_into('<fff', bf, at + soP, float(Ps[v,0]), float(Ps[v,1]), float(Ps[v,2]))
-        struct.pack_into('<ff', bf, at + soW, float(W2[v,0]), float(W2[v,1]))
-        bf[at + soI : at + soI + 2] = bytes(Ibs[v, :2])
+    # Highest influences are not necessarily the first two for sleeves.
+    order = np.argsort(-Wbs, axis=1)[:,:2]
+    W2 = np.take_along_axis(Wbs, order, axis=1)
+    W2 /= W2.sum(axis=1, keepdims=True)
+    I2 = np.take_along_axis(Ibs, order, axis=1)
+    store(svb, sld, '_p0', '<f4', 3, Ps)
+    store(svb, sld, '_w0', '<f4', 2, W2)
+    store(svb, sld, '_i0', 'u1', 2, I2)
 
     assert sld['idx_fmt'] == 1
-    s_flat = Is.ravel().astype(np.uint16)
-    s_pad = np.zeros(sld['idx_cnt'], dtype=np.uint16)
-    s_pad[:len(s_flat)] = s_flat
-    bf[sld['idx_off'] : sld['idx_off'] + sld['idx_cnt'] * 2] = s_pad.tobytes()
+    indices = np.frombuffer(bf,'<u2',sld['idx_cnt'],sld['idx_off'])
+    indices[:Is.size] = Is.ravel()
+    indices[Is.size:] = 0
 
-    s_ctr, s_ext, s_rad = compute_smooth_bounds(Ps, Is, Ibs[:, :2], W2, inv_bind_by_pal)
+    s_ctr, s_ext, s_rad = compute_smooth_bounds(Ps, Is, I2, W2, inv_bind_by_pal)
     sb_cur = shd_sh['box_ptr']
     for _ in range(sld['sub_cnt'] + 1):
         struct.pack_into('<ffffff', bf, sb_cur,
@@ -1470,9 +1460,12 @@ def patch_female_cd_model(mid: str, strip_shoes: bool = True,
 # Part 6: AssetTable.bin Patcher (Complete Coverage, 4-Slot Safe, Skin-Matched)
 # ============================================================================
 
-def patch_asset_table(ref_invs: dict[str, np.ndarray]):
+def patch_asset_table(ref_invs: dict[str, np.ndarray], *, atelier_forms=frozenset()):
     """Layer shoe assignments over LightSkin, preserving native sock/tattoo records."""
     print('=== Patching GameData/AssetTable.bin (layered on LightSkin) ===')
+    if not atelier_forms <= fitted.ATELIER_ONLY.keys():
+        raise ValueError('Only native adult forms can gain a new garment slot')
+    native = NATIVE - atelier_forms
     src_at = LIGHTSKIN_AT if LIGHTSKIN_AT.exists() else (BASE_ROMFS / 'GameData/AssetTable.bin')
     raw = src_at.read_bytes()
     orig_fsz, old_ds, old_nr, old_nl = struct.unpack_from('<IIII', raw, 0)
@@ -1730,7 +1723,7 @@ def patch_asset_table(ref_invs: dict[str, np.ndarray]):
         sh_id = BODY_SHOES.get(base_m, sh_id)
         outfit = read_str_at(ptr_val(rec+8)) or ''
         if base_m in PERSONAL:
-            tights = hosiery.preset(base_m[3:]) if base_m in NATIVE else None
+            tights = hosiery.preset(base_m[3:]) if base_m in native else None
             # Every edition has a complete foot, including boot-only sources.
             if not wearer and base_m[:-1] in DEFAULTS and base_m not in BODY_SHOES:
                 sh_id = LOOKS[DEFAULTS[base_m[:-1]]][1]
@@ -1753,6 +1746,8 @@ def patch_asset_table(ref_invs: dict[str, np.ndarray]):
             set_str_ptr(rec+0x30, custom)
         garment = custom or base_m
         entries = [f'AC_{sh_id}(Jnt_C_Head)']
+        if garment in atelier_forms:
+            entries.append(f'AC_{fitted.ATELIER_ONLY[garment]}(Jnt_C_Head)')
         for garments in (skirt_panels.BY_MODEL, veil.BY_MODEL, fitted.BY_MODEL):
             if garment in garments:
                 entries.append(f'AC_{garments[garment]}(Jnt_C_Head)')
@@ -1775,9 +1770,9 @@ def patch_asset_table(ref_invs: dict[str, np.ndarray]):
             skin_rgb = skin_for(rec, own)
         cur_tat = read_str_at(ptr_val(rec + 0xc8))
         applied = None
-        if base_m in legwear.CONTINUE and (base_m in NATIVE or base_m not in PERSONAL):
+        if base_m in legwear.CONTINUE and (base_m in native or base_m not in PERSONAL):
             tights = ('Crew', 1.0, legwear.CONTINUE[base_m])
-        if (tights and skin_rgb and not cur_tat and (base_m in NATIVE or
+        if (tights and skin_rgb and not cur_tat and (base_m in native or
                 (own and '変装' not in outfit and 'シルエット' not in outfit and base_m.startswith('CD_')
                  and (base_m not in legwear.SOCK_MODELS or base_m in legwear.CONTINUE)
                  and base_m != 'CD_381b' and legwear.uses_make(BASE_ROMFS, base_m)))):

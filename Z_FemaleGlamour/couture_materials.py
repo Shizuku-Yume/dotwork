@@ -111,6 +111,7 @@ class _Formal:
     lining: str
     fabric: str
     motif: str
+    back_cut: str = 'cheeky'
 
 
 # V2 §4.2. Never derive the design by removing a model's suffix. Some

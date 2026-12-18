@@ -95,11 +95,11 @@ def build(body, level):
         pin_line = np.stack([np.interp(root_angle,t,x) for x in seam.T],axis=-1)
         slip = None
         for v in np.linspace(0, 1, max(5, rows//2)):
-            width = (.14*(1-v)+.34*np.sin(np.pi*v)**.85+.015*v)
+            width = .14*(1-v)+.34*np.sin(np.pi*v)**.85+.042*v
             a = pin + sweep*v + width*u
             y = 1.009 - length*v + .013*u*(1-v) + .011*u*u*np.sin(np.pi*v)
             p = skirt(a, y)
-            ease = .0018 + .018*np.sin(np.pi*v) + .030*v + .008*v*(1-u*u)
+            ease = .0018 + .018*np.sin(np.pi*v) + .030*v + .008*v*(1-v)*(1-u*u)
             p[:,0] += ease*np.sin(a)
             p[:,2] += ease*np.cos(a)
             if slip is None:

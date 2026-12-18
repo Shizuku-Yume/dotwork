@@ -93,7 +93,7 @@ REC_SKIN = 0x118               # 4B LightSkin colour (preserved)
 #: These codes are the deliberate exclusions of the work order; kept here
 #: only so the report can name them, never required for classification.
 ELDERLY_MODELS = {'CD_114', 'CD_114y', 'CD_145', 'BD_221', 'BD_228c'}
-NATIVE_DAYWEAR = {'CD_025', 'CD_033', 'CD_036', 'CD_039', 'CD_044', 'CD_048'}
+NATIVE_DAYWEAR = {'CD_025', 'CD_039', 'CD_048'}
 
 
 # ---------------------------------------------------------------------------

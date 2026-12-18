@@ -26,7 +26,8 @@ import waist_fit
 PANELS = opera.PANELS | garden.PANELS | winds.PANELS | prism.PANELS
 BY_MODEL = {'CD_'+code: str(830+i) for i,code in enumerate(
     ('023q','023y','027','049','049y','090y','092','099','100','113'))}
-_ACCESSORIES = BY_MODEL | skirt_panels.BY_MODEL | veil.BY_MODEL
+ATELIER_ONLY = {'CD_033':'873', 'CD_036':'874', 'CD_044':'875'}
+_ACCESSORIES = BY_MODEL | skirt_panels.BY_MODEL | veil.BY_MODEL | ATELIER_ONLY
 _WAISTS = {code: module for module in (waist,bias) for code in module.CODES}
 
 # Inset path, width in mm, ground opacity on top and bottom. Bindings and

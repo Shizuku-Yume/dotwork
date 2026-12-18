@@ -259,7 +259,7 @@ def run(code, root, baseline_root=None, *, panels=None):
               'baseline_compared': False}
     failures, review = report['failures'], report['review']
     mid = 'CD_'+code
-    if mid not in g.PERSONAL - g.NATIVE:
+    if mid not in g.PERSONAL or mid not in g.fitted._ACCESSORIES:
         failures.append(f'no fitted accessory is routed for CD_{code}')
         return _seal(report)
     ac = g.fitted._ACCESSORIES[mid]

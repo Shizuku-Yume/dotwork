@@ -67,9 +67,13 @@ def _fields(name, u, v):
         floats = wave(7, 4, .4) * (.60 + .40*wave(0, 13))
         return .48*floats - .47*binding, .96 + .12*floats - .19*binding, 1, 12 + 24*floats
     if name == "organza":
-        warp, weft = wave(23, 0)**10, wave(0, 13)**10
-        thread = np.maximum(warp, weft)
-        return .92*thread, .93 + .16*thread - .06*warp*weft, .22 + .56*thread, 3 + 21*thread
+        # Fine shot threads: large, high-contrast squares read as wire mesh
+        # after the translucent faces of a lined panel are composited.
+        warp = wave(47, 1, .6*wave(3, 2))**6
+        weft = wave(1, 41, .7*wave(2, 3))**6
+        thread = .62*warp + .38*weft
+        glint = wave(4, 3, wave(5, -2))
+        return .74*thread, .94+.13*thread+.045*glint, .24+.17*thread+.08*glint, 5+13*thread
     if name == "chiffon":
         crepe = .58*grain(21, 12) + .42*wave(13, -7, wave(5, 6)*1.1)
         gauze = wave(5, -3) * wave(7, 5)

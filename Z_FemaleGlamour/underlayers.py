@@ -10,6 +10,9 @@ import hosiery
 # Both geometry and the two material passes use the same paper pattern.
 _PIECES = {
     c: spec for codes, spec in (
+        ('033', (.013, .006, .009, 'flame')),
+        ('036', (.017, .011, .005, 'pearl')),
+        ('044', (.014, .002, .008, 'bow')),
         ('010 025y 037 091y 099', (.016, .018, .004, 'pearl')),
         ('021 027y 034 049 092y 114', (.009, -.006, .010, 'lancet')),
         ('021x 024 037y 052 097y 113', (.014, .012, -.004, 'leaf')),

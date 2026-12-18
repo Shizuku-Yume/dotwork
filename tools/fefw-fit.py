@@ -50,6 +50,8 @@ def packed(key, metrics):
             image = tex
             if '_Body__Mat_Body' in shape['name']:
                 image = np.array([[g.hosiery.LIGHTSKIN_RGB[code]]], 'u1')
+            elif shape['name'].endswith('_EvilArm__Mat_Prop'):
+                image = np.asarray(g.bntx_decode_img(raw, 'EvilArm_BC', start))
             detail = None
             if sheer:
                 vb = shape['vb']
@@ -60,7 +62,7 @@ def packed(key, metrics):
             yield p, n, uv, f, image, detail
 
 
-def view(parts, angle, width=640, height=800):
+def view(parts, angle, width=640, height=800, *, center=.7425, span=1.65):
     # Draw opaque surfaces first, then composite the garment from back to front.
     s, c = np.sin(np.radians(angle)), np.cos(np.radians(angle))
     rot = np.array([[c, 0, -s], [0, 1, 0], [s, 0, c]], 'f')
@@ -68,7 +70,7 @@ def view(parts, angle, width=640, height=800):
     depth = np.full(height * width, -np.inf, 'f')
     for p, n, uv, f, tex, detail in parts:
         xyz = p @ rot
-        xy = xyz[:, :2] * [height / 1.65, -height / 1.65] + [width / 2, height * .95]
+        xy = (xyz[:, :2] - [0,center]) * [height/span, -height/span] + [width/2, height/2]
         a, b, d = xy[f].transpose(1, 0, 2)
         b, d = b-a, d-a
         det = b[:, 0]*d[:, 1] - b[:, 1]*d[:, 0]
@@ -92,8 +94,6 @@ def view(parts, angle, width=640, height=800):
         rgba = tex[ty, tx]
         z = np.einsum('ij,ij->i', bary, xyz[tri, 2])
         keep = z > depth[pixels]
-        if detail is not None:
-            keep &= rgba[:, 3] > 0
         candidates = np.flatnonzero(keep)
         order = candidates[np.lexsort((z[candidates], pixels[candidates]))]
         ids, first, counts = np.unique(pixels[order], return_index=True, return_counts=True)
@@ -106,6 +106,10 @@ def view(parts, angle, width=640, height=800):
         if detail is None:
             out[1, ids] = rgba[nearest, :3]*light
             continue
+        # The untextured clay pass includes clear geometry (pre-depth and
+        # outline can still see it). Skip only its zero-alpha colour work.
+        order = order[rgba[order,3] != 0]
+        ids, first, counts = np.unique(pixels[order], return_index=True, return_counts=True)
 
         nm, gloss, tangent, side = detail
         x0, y0 = (st[order] * nm.shape[1::-1]).astype(int).T
@@ -130,7 +134,8 @@ def view(parts, angle, width=640, height=800):
 
 def fit(codes, baseline, refine, atelier=None):
     routes = {mid[3:]:g.fitted._ACCESSORIES[mid] for mid in sorted(g.PERSONAL-g.NATIVE)}
-    unknown = set(codes) - routes.keys()
+    promoted = {'CD_'+code for code in codes} & g.fitted.ATELIER_ONLY.keys() if atelier == 'look' else set()
+    unknown = set(codes) - routes.keys() - {mid[3:] for mid in promoted}
     if unknown:
         raise SystemExit(f'Not a custom outfit: {sorted(unknown)}')
     if refine < 0 or (refine and not os.environ.get('FEFW_BPY_PYTHON')):
@@ -148,23 +153,47 @@ def fit(codes, baseline, refine, atelier=None):
     source = (baseline/table).read_bytes()
     if (g.OUT_ROMFS/table).read_bytes() != source:
         raise ValueError('Garment-only trial changed AssetTable; review routing separately')
-    template, inv = g.build_ac024_foot_carrier_template(donor)
+    template, inv = g.build_ac024_foot_carrier_template(donor, full_leg=atelier=='look')
     # Reject an incompatible baseline before building any candidate meshes.
     refs = cut_review.read_baseline(baseline,routes)
+    if promoted:
+        g.patch_asset_table(binds, atelier_forms=promoted)
+        source = (g.OUT_ROMFS/table).read_bytes()
+        for mid in promoted:
+            code = mid[3:]
+            routes[code] = g.fitted.ATELIER_ONLY[mid]
+            raw = zstd.decompress((baseline/f'Character/CD/{code}/{mid}.bfres.zst').read_bytes())
+            _, _, shapes = g.parse_bfres_all_lods(raw)
+            dress = next(s for s in shapes if s['name'].endswith('_Dress__Mat_Dress'))
+            pos, _, _, faces, *_ = g.read_lod_geom(raw, dress)
+            refs[code] = cut_review.silhouette(pos, faces[faces.any(axis=1)])
     assets, outfits, masks = {}, {}, {}
     base_layer = None
     if atelier:
         import outfit_pack
-        base_layer = outfit_pack.base_layer
+        base_layer = outfit_pack
+    if atelier == 'look':
+        import look_routes
+        import pilot_shoes
+        import preview_layer
+        batch = look_routes.plan(source, codes)
     for code in dict.fromkeys(codes):
         body = 'CD_'+code
-        ac, shoe = routes[code], shoes[body]
-        if not g.patch_female_cd_model(body, shoe=shoe, base_layer=base_layer):
+        ac = routes[code]
+        if atelier == 'look':
+            shoe = batch.shoe_id(code)
+            host = pilot_shoes.host_shoe(code)
+        else:
+            shoe = host = shoes[body]
+        if not g.patch_female_cd_model(body, shoe=host, base_layer=base_layer):
             raise FileNotFoundError(body)
         panels = None
         if atelier:
             panels = outfit_pack.build(code, study=atelier=='study')
-        if 'AC_'+shoe not in assets:
+        if atelier == 'look':
+            lods, atlas = pilot_shoes.build(g, code, shoe, leg1=True)
+            g.write_skinned_ac_shoe('AC_'+shoe, template, inv, lods, atlas)
+        elif 'AC_'+shoe not in assets:
             g.write_skinned_ac_shoe('AC_'+shoe, template, inv, g.couture_shoes.build(g, shoe), g.make_shoe_atlas(shoe))
         if refine:
             path = g.OUT_ROMFS/f'Character/AC/{ac}/AC_{ac}.bfres.zst'
@@ -174,25 +203,47 @@ def fit(codes, baseline, refine, atelier=None):
         parts = [part for key in keys for part in packed(key, assets)]
         outer, = [part for part in parts if part[-1] is not None]
         masks[code] = cut_review.silhouette(outer[0],outer[3])
-        motion = drape_probe.run(code,g.OUT_ROMFS,baseline_root=baseline,panels=panels)
+        reference = None if body in promoted else baseline
+        motion = drape_probe.run(code,g.OUT_ROMFS,baseline_root=reference,panels=panels)
         if not motion['ok']:
             raise ValueError(f"{body} motion: {motion['failures']}")
         image = f'{code}-fit.png'
         angles = (0,45,90,135,180,225,270,315) if atelier else (0,90,180)
         Image.fromarray(np.hstack([view(parts, angle) for angle in angles])).save(work/image)
-        outfits[code] = dict(assets=keys, sheet=image, motion=motion, visual='pending')
+        result = dict(assets=keys, sheet=image, motion=motion, visual='pending')
+        if atelier:
+            import clip_gate
+            clips = clip_gate.run(code, g.OUT_ROMFS, baseline_root=reference)
+            if not clips['ok']:
+                raise ValueError(f"{body} animation: {clips['failures']}")
+            result['animation'] = clips
+            result['details'] = f'{code}-details.png'
+            crops = [view(parts, angle, 512, 448, center=y, span=span)
+                     for y, span in ((1.22,.45), (.94,.49), (.27,.59))
+                     for angle in (20,160)]
+            Image.fromarray(np.hstack(crops)).save(work/result['details'])
+        if atelier == 'look':
+            import contact_probe
+            result['contact'] = contact_probe.run(code, g.OUT_ROMFS)
+            result['preview'] = preview_layer.build(code)
+        outfits[code] = result
         del parts, outer
+    routing = None
+    if atelier == 'look':
+        routed, routing = look_routes.bind(source, batch, g.OUT_ROMFS)
+        (g.OUT_ROMFS/table).write_bytes(routed)
     comparisons = cut_review.compare(masks,refs,work)
     for code, result in outfits.items():
         result['cut'] = comparisons[code]
         print(code, 'nearest', result['cut']['nearest'], 'review:',
-              result['motion']['review'] + result['cut']['review'])
+              result['motion']['review'] + result['cut']['review'] +
+              (result['animation']['review'] if atelier else []))
     files = {}
     for path in sorted(work.rglob('*')):
         if path.is_file():
             with path.open('rb') as stream:
                 files[str(path.relative_to(work))] = hashlib.file_digest(stream,'sha256').hexdigest()
-    report = dict(technical='passed', reference=str(baseline.resolve()), refine=refine,
+    report = dict(technical='passed', reference=str(baseline.resolve()), refine=refine, routing=routing,
                   assets=assets, outfits=outfits, reference_count=len(refs), files=files)
     (work/'quality.json').write_text(json.dumps(report,indent=2,allow_nan=False)+'\n')
     print('Offline checks passed; visual review pending:', work/'quality.json')

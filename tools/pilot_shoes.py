@@ -247,7 +247,7 @@ SPEC = {
     # ---- adult witch / princess ----
     # 025y: rose princess pump; small rosette and a low bow.
     "025y": dict(toe="round", thick=8, heel="spool", shaft=None, detail="rose",
-                 pal=((232, 150, 170), (220, 180, 185), (250, 230, 235), (240, 200, 210))),
+                 pal=((235, 240, 251), (35, 69, 145), (58, 97, 180), (183, 203, 231))),
 }
 
 

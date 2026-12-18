@@ -60,9 +60,9 @@ FOUNDATIONS = {
     '107q': ('720c25', '7e1a2b', 20, .72, 'jacquard', 'french', 0),
     '113': ('064b3b', 'c99d49', 20, None, 'plain', 'french', 0),
     # --- Elemental / leaf / water ---
-    '024': ('15131f', 'd7e7f0', 20, .70, 'feather', 'french', 0),
-    '024y': ('1a1421', '584464', 15, None, 'feather', 'plain', 0),
-    '052': ('0e2153', 'c2cfd8', 12, None, 'plain', 'french', 0),
+    '024': ('95bcd9', 'd7e7f0', 20, .70, 'feather', 'french', 0),
+    '024y': ('3c7184', '584464', 15, None, 'feather', 'plain', 0),
+    '052': ('87b6a7', 'c2cfd8', 12, None, 'plain', 'french', 0),
     # --- Intellectual / relaxed ---
     '027': ('1b1322', '6b6e77', 40, .70, 'rib', 'plain', 0),
     '027y': ('221226', '453d49', 30, .56, 'rib', 'plain', 0),
@@ -82,7 +82,7 @@ FOUNDATIONS = {
     # --- Peacock / couture ---
     '033': ('123c38', '2f8b78', 20, None, 'plain', 'french', 0),
     '033y': ('68112a', '173f52', 15, .72, 'feather', 'french', 0),
-    '052y': ('16234e', '1c3054', 20, .71, 'feather', 'french', 0),
+    '052y': ('648f91', '1c3054', 20, .71, 'feather', 'french', 0),
     # --- Fox / tailored ---
     '054y': ('500e25', '5c4030', 20, None, 'plain', 'french', 0),
     # --- Tropical / sari ---

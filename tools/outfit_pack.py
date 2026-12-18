@@ -1,5 +1,6 @@
 """Build Blender garments against the actual reconstructed CD, never the raw torso."""
 from compression import zstd
+from functools import cache
 import os
 from pathlib import Path
 import subprocess
@@ -11,39 +12,38 @@ from PIL import Image
 import ac_mesh
 import fabric_bake
 import packed_gate
-import stocking_studio
+import look_legwear
+import upper_fit
 
 
 g = ac_mesh.g
 CHANNELS = ('BC', 'NM', 'MU')
 SHEER = {'lace', 'chiffon', 'organza', 'hosiery'}
 
-# Base dye, stocking dye, denier, welt, figure, heel, embroidered side.
-FOUNDATIONS = {
-    '041': ('56152e', '371832', 20, .695, 'rose', 'french', 1),
-    '010': ('f3e6d5', 'faf5ee', 12, None, 'feather', 'plain', 0),
-    '037': ('f8d5cf', 'fdf4e4', 30, .675, 'jacquard', 'plain', 0),
-    '031': ('393640', '211f25', 15, None, 'seam', 'french', 0),
-    '098': ('124746', 'be9278', 8, None, 'plain', 'plain', 0),
-    '090': ('2c1926', '1b1723', 30, .73, 'seam', 'cuban', 0),
-    '054': ('995433', '78462a', 20, None, 'plain', 'plain', 0),
-    '023': ('84232a', '201822', 20, None, 'seam', 'cuban', 0),
-}
+def draft(code, p):
+    # The support layer ends inside the new garment. The old asymmetric
+    # peaks and bow would protrude through the back and arm openings.
+    x, _, z = p.T
+    u = np.minimum(abs(x)/.128, 1.)
+    front = np.clip((z+.060)/.16, 0, 1)
+    neck = 1.134 + front*(.129-.059*u**2) + .009*u
+    hem = 1.048 + .012*u
+    waist = look_legwear._waist(p) if look_legwear.FOUNDATIONS[code][3] is None else .928+.022*u**1.4
+    return neck, hem, waist
 
 
-def base_layer(code, p, n, arms):
-    lining, dye, denier, top, motif, heel, side = FOUNDATIONS[code]
+def shade(code, p, n, arms):
+    lining, _, _, top, *_ = look_legwear.FOUNDATIONS[code]
     skin = g.hosiery.LIGHTSKIN_RGB[code]
     rgb = np.full(p.shape, skin, 'u1')
     height = np.zeros(len(p), 'f')
     legs = (~arms) & (p[:,1] < 1.015)
-    rgb[legs] = stocking_studio.shade(p[legs], n[legs], skin, denier=denier, top=top,
-        dye=tuple(bytes.fromhex(dye)), motif=motif, heel=heel, side=side)
-    # Keep the existing physical inner cuts, without their old outer chart.
+    rgb[legs] = look_legwear.shade(code, p[legs], n[legs], skin)
+    # Use the same edge field for the physical cut and the dyed binding.
     garment = (~arms) & (p[:,1] >= .720) & (p[:,1] < 1.345)
     q = p[garment]
     y = q[:,1]
-    upper, lower, waist = g.wardrobe.pattern_cut.edges(code, q)
+    upper, lower, waist = draft(code, q)
     opening, depth, _ = g.wardrobe.underlayers._pattern(code, abs(q[:,0]), y, q[:,2], waist, top is None)
     edge = np.maximum(np.minimum(opening,depth), np.minimum(upper-y, y-lower))
     trim = np.exp(-((edge-.004)/.002)**2)
@@ -95,9 +95,18 @@ def _parts(data, rects):
     return opaque, sheer
 
 
+@cache
+def _carrier():
+    donor = zstd.decompress((g.BASE_ROMFS/'Character/CD/023/CD_023.bfres.zst').read_bytes())
+    template, inv = g.build_ac024_foot_carrier_template(donor, full_leg=True, sleeves=True)
+    names, palette, _ = g.parse_bfres_all_lods(template)
+    slots = {names[palette[i]]: i for i in inv}
+    return template, inv, slots, g.veil.material(g)
+
+
 def build(code, *, study=False):
     key = 'AC_'+g.fitted._ACCESSORIES['CD_'+code]
-    template,inv,slots,_,material,_ = g.fitted.carrier(g)
+    template, inv, slots, material = _carrier()
     raw = zstd.decompress((g.OUT_ROMFS/f'Character/CD/{code}/CD_{code}.bfres.zst').read_bytes())
     visible, _ = ac_mesh.visible(template)
     lods, shadows = [], []
@@ -114,6 +123,8 @@ def build(code, *, study=False):
         for level, ld in enumerate(visible['lods']):
             with np.load(work/f'{level}.npz') as data:
                 opaque, sheer = _parts(data, rects)
+            for piece in opaque + sheer:
+                upper_fit.adjust(piece, slots)
             mesh = g.fitted._join(opaque + sheer)
             if len(mesh[0]) > ld['end_v']-ld['first_v'] or mesh[3].size > ld['idx_cnt']:
                 raise ValueError(f'{key} LOD{level}: {len(mesh[0])}v/{len(mesh[3])}t exceeds allocation')

@@ -234,7 +234,10 @@ def _collar(cols):
     tip = np.abs(2*s-1)**6
     x = np.sin(a)*(np.array([.069, .072, .094])[:, None]+.016*tip)
     z = -.004+np.cos(a)*(np.array([.072, .071, .104])[:, None]+.027*tip)
-    y = np.stack((1.351-.021*tip, 1.386-.007*tip, 1.369-.038*tip))
+    # The outer fold crosses the shoulder ridge; lift its side quarters
+    # without lifting the tips or detaching the stand from the yoke.
+    y = np.stack((1.351-.021*tip, 1.386-.007*tip,
+                  1.369-.038*tip+.008*np.sin(a)**4))
     return np.stack((x, y, z), axis=-1)
 
 

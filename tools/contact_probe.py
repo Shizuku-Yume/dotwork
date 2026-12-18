@@ -23,18 +23,20 @@ def _geometry(raw, level, garment):
                 palette=np.asarray([bones[i] for i in palette]))
 
 
-def _poses(raw, frames, garment):
+def _poses(raw, sk, poses, garment):
     import clip_gate as cg
-    sk = cg.skeleton(raw)
-    poses = np.stack([cg.sample(sk, clip, f)['pose'] for _, clip, f in frames]) if frames else None
     for level in range(5):
         mesh = _geometry(raw, level, garment)
         p, f = mesh['p'], mesh['f']
-        if not frames:
+        if poses is None:
             yield f, p[None]
             continue
         lod = cg._Lod(mesh, sk)
-        transforms = poses[:, lod.sk_idx] @ lod.ib
+        # The carrier has no Loc_C_Trans. Sample the host root motion once,
+        # retaining each mesh's own inverse binds and resolving joints by name.
+        host, matrices = poses
+        indices = [host.idx[sk.names[i]] for i in lod.sk_idx]
+        transforms = matrices[:, indices] @ lod.ib
         yield f, np.stack([p, *(cg.skin(p, lod.j, lod.w, k) for k in transforms)]).astype('f')
 
 
@@ -93,7 +95,11 @@ def run(code, root, clips=True):
             clip = cg.load_clip(path)
             frames.extend((f'{name}@{f}',clip,f) for f in cg._clip_frames(clip))
     arrays = {'labels': ['rest']+[name for name,_,_ in frames]}
-    for i, ((f,h),(_,c)) in enumerate(zip(_poses(host,frames,False),_poses(raw,frames,True),strict=True)):
+    sk = cg.skeleton(host)
+    poses = (sk, np.stack([cg.sample(sk, clip, f)['pose'] for _, clip, f in frames])) if frames else None
+    bodies = _poses(host, sk, poses, False)
+    garments = _poses(raw, cg.skeleton(raw), poses, True)
+    for i, ((f,h),(_,c)) in enumerate(zip(bodies, garments, strict=True)):
         arrays[f'f{i}'], arrays[f'h{i}'], arrays[f'c{i}'] = f,h,c
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp)/'posed.npz'
