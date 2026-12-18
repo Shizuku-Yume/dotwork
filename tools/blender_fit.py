@@ -96,8 +96,19 @@ def project(p, body, *, clearance=.003):
     outward = _unit(area)
     guide = np.einsum("ij,ijk->ik", bary, body["n"][verts])
     outward[(outward * guide).sum(axis=1) < 0] *= -1
-    gap = ((p - anchor) * outward).sum(axis=1)
-    q = p + np.maximum(clearance - gap, 0.)[:, None] * outward
+    # At a seam the nearest triangle can be the 2 mm turned edge rather
+    # than the broad panel. Move to the actual closest point first when
+    # buried; following only the wall normal leaves the point inside.
+    offset = p - anchor
+    gap = (offset * outward).sum(axis=1)
+    buried = (offset * guide).sum(axis=1) < 0
+    length = np.linalg.norm(offset, axis=1)
+    edge = buried & (np.min(bary,axis=1) < 1e-5)
+    q = p.copy()
+    near = ~edge & (buried | (length < clearance))
+    q[near] += (clearance-gap[near,None])*outward[near]
+    if edge.any():
+        q[edge] = anchor[edge] - clearance * _unit(offset[edge])
     return q, tri, bary
 
 

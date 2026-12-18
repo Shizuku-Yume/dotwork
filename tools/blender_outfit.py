@@ -29,8 +29,10 @@ def _trunk(p, slots):
     # Nearest faces at an armhole can switch from rib to upper arm over
     # a few millimetres. Interpolate the supporting spine instead.
     y = p[:,1]
-    ribs = np.clip((y-.99)/.16, 0, 1)
-    chest = np.clip((y-1.10)/.14, 0, 1)
+    # Smooth section averages of the donor's hip, rib and upper chest
+    # weights. A hard waist hinge compresses the bodice on landing.
+    ribs = np.interp(y, (.99,1.05,1.10,1.15,1.20), (0,.45,.78,.98,1))
+    chest = np.interp(y, (1.02,1.05,1.10,1.15,1.20,1.24), (0,.03,.17,.54,.86,1))
     w = np.column_stack((1-ribs, ribs-chest, chest, np.zeros_like(y)))
     names = ('Jnt_C_Hip','Jnt_C_Spine1','Jnt_C_Spine2','Jnt_C_Hip')
     bones = np.array([slots[name] for name in names], 'u1')
@@ -43,7 +45,7 @@ def _fit_pieces(pieces, body, slots):
     # across both sides of a lined panel to preserve thickness.
     sources = {}
     for k, (mesh, _, _, mode) in enumerate(pieces):
-        if mode not in ('fit', 'dress'):
+        if mode not in ('fit', 'dress', 'skirt', 'train', 'trouser_L', 'trouser_R'):
             continue
         p = np.asarray(mesh['p'], dtype='f')
         f = mesh['f']
@@ -62,6 +64,12 @@ def _fit_pieces(pieces, body, slots):
         ids = ix[start:start+len(source)]
         start += len(source)
         p = pieces[k][0]['p']
+        if pieces[k][3] not in ('fit', 'dress'):
+            shift = delta[ids]
+            if len(p) != len(source):
+                shift = np.tile(shift, (2,1))
+            result[k] = (p+shift, None, None)
+            continue
         # Transfer arm weights only to sleeve pieces. A fan or flounce
         # can be wide but must never be pulled along by the nearest hand.
         axis = (abs(source[:,0])-.93*(source[:,1]-1.45))/(1+.93**2)
@@ -74,9 +82,11 @@ def _fit_pieces(pieces, body, slots):
             # arm axis, not around its circumference, through the elbow.
             side = 'L' if source[:,0].mean() > 0 else 'R'
             joint = [slots[f'Jnt_{side}_Arm{i}'] for i in (1, 2)]
-            forearm = np.clip(.5 + (axis-.311)/.22, 0, 1)
-            weights = np.column_stack((1-forearm, forearm, np.zeros((len(axis),2),'f')))
-            joints = np.broadcast_to(np.asarray([*joint,0,0],'u1'), weights.shape)
+            forearm = np.clip(.5 + (axis-.311)/.145, 0, 1)
+            twist = f'Jnt_{side}_Arm1Twist'
+            roll = .56*(1-forearm) if twist in slots else np.zeros_like(axis)
+            weights = np.column_stack((1-forearm-roll,forearm,roll,np.zeros_like(axis)))
+            joints = np.broadcast_to(np.asarray([*joint,slots.get(twist, joint[0]),0],'u1'), weights.shape)
         if len(p) != len(source):
             ids = np.tile(ids, 2)
             joints, weights = np.tile(joints, (2,1)), np.tile(weights, (2,1))
@@ -85,35 +95,55 @@ def _fit_pieces(pieces, body, slots):
 
 
 def _skin(mesh, mode, slots, fitted):
-    p = np.asarray(mesh['p'], dtype='f')
+    p = fitted[0] if fitted is not None else np.asarray(mesh['p'], dtype='f')
     if mode == 'fit':
         p, j, w = fitted
+    elif mode in ('trouser_L','trouser_R'):
+        side = mode[-1]
+        # A trouser leg turns with one thigh even at the inseam. Transfer
+        # from upper twist to the knee and shin over the donor's bend zone.
+        y = p[:,1]
+        hip = np.interp(y, (.75,.81,.88,.96,1.), (0,.23,.70,.95,1))
+        thigh = np.interp(y, (.54,.60,.68,.75), (1,.75,.32,0))
+        shin = np.interp(y, (.40,.44,.48,.52,.56), (1,.88,.68,.29,0))
+        names = ('Jnt_C_Hip',f'Jnt_{side}_Leg1Twist',f'Jnt_{side}_Leg1',f'Jnt_{side}_Leg2')
+        weights = np.column_stack((hip, 1-hip-thigh, thigh-shin, shin))
+        order = np.argsort(-weights, axis=1)
+        j = np.array([slots[n] for n in names], 'u1')[order]
+        w = np.take_along_axis(weights, order, axis=1)
     elif mode in ('skirt', 'train', 'dress'):
         if mode == 'dress':
             p, trunk_j, trunk_w = fitted
-        # A loose hem spans both legs. Blend over its width instead of
-        # inheriting the abrupt weight gradient of a fitted thigh panel.
-        x, y = p[:,0], p[:,1]
-        # A lateral weight gradient at the ankle is amplified by the
-        # hip-to-hem lever arm. Keep the blend wide on long free panels.
+        x, y, z = p.T
         if mode == 'train':
             # Rear tails hang from the waist; thigh twist must not pull
             # either wing around the body during a lateral evade.
             reach = .30
             leg = .52*np.clip((1.-y)/.46, 0, 1)
         else:
-            reach = np.maximum(.215, 1.04-y)
-            leg = np.clip((1.-y)/.35, 0, 1)
+            # Hold each side over its own leg. Across the front seam the
+            # blend widens toward the ankle to limit shear on long gowns.
+            reach = .145 + .70*np.maximum(0, .79-y)
+            leg = np.interp(y+.008*np.tanh(-z/.055)*np.clip((.99-y)/.05,0,1),
+                            (.72,.77,.81,.855,.90,.95,.99), (1,.86,.65,.43,.24,.09,0))
         share = np.clip(.5 + .5*x/reach, 0, 1)
+        joints = ('Jnt_C_Hip','Jnt_L_Leg1Twist','Jnt_R_Leg1Twist','Jnt_C_Hip')
         weights = np.column_stack((1-leg, leg*share, leg*(1-share), np.zeros_like(leg)))
-        bones = np.array([slots[name] for name in ('Jnt_C_Hip','Jnt_L_Leg1Twist',
-                                                   'Jnt_R_Leg1Twist','Jnt_C_Hip')], 'u1')
+        bones = np.broadcast_to(np.asarray([slots[n] for n in joints], 'u1'), weights.shape)
+        if mode != 'train' and 'Jnt_L_Leg1' in slots:
+            # At the knee the donor follows Leg1, not its upper twist.
+            lower = y < .71
+            regular = np.clip((.71-y[lower])/.165, 0, 1)
+            left = share[lower]
+            weights[lower] = np.column_stack((left*regular, left*(1-regular),
+                                               (1-left)*(1-regular), (1-left)*regular))
+            bones = bones.copy()
+            bones[lower,0], bones[lower,3] = slots['Jnt_L_Leg1'], slots['Jnt_R_Leg1']
         order = np.argsort(-weights, axis=1)
-        j = bones[order]
+        j = np.take_along_axis(bones, order, axis=1)
         w = np.take_along_axis(weights, order, axis=1)
         if mode == 'dress':
-            # Both fields are rigid at the hip between y=.99 and 1.00.
-            upper = y >= .995
+            upper = y >= .99
             j[upper], w[upper] = trunk_j[upper], trunk_w[upper]
     else:
         j = np.full((len(p), 4), slots[mode], 'u1')
