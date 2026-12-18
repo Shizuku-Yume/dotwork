@@ -677,7 +677,7 @@ AC_BONE_PAL = {
 FOOT_CHAIN_NAMES = ('Jnt_L_Leg2', 'Jnt_L_Foot', 'Jnt_L_Toe', 'Jnt_R_Leg2', 'Jnt_R_Foot', 'Jnt_R_Toe')
 
 
-def build_ac024_foot_carrier_template(cd023_buf: bytes, *, full_leg=False) -> tuple[bytes, dict[int, np.ndarray]]:
+def build_ac024_foot_carrier_template(cd023_buf: bytes, *, full_leg=False, sleeves=False) -> tuple[bytes, dict[int, np.ndarray]]:
     """Patch AC_024.bfres in-place so its FSKL carries L/R Leg1->Leg2->Foot->Toe
     matching CD_023's exact SRT/flags/inverse-bind matrices with zero GPU-pool shifts.
     """
@@ -794,8 +794,14 @@ def build_ac024_foot_carrier_template(cd023_buf: bytes, *, full_leg=False) -> tu
             matrix = np.eye(4,dtype=np.float32)
             matrix[:3] = np.frombuffer(bf,'<f4',12,inv_arr+48*pi).reshape(3,4)
             inv_bind_by_pal[pi] = matrix
-        for bi, pi, name in ((6,1,'Jnt_L_Leg1'), (12,12,'Jnt_R_Leg1'), (2,13,'Jnt_C_Hip'),
-                             (3,18,'Jnt_C_Spine1')):
+        joints = [(6,1,'Jnt_L_Leg1'), (12,12,'Jnt_R_Leg1'), (2,13,'Jnt_C_Hip'),
+                  (3,18,'Jnt_C_Spine1')]
+        if sleeves:
+            # The carrier has unweighted Arm1/Arm2 nodes in the correct
+            # hierarchy. Give them four unused mantle palette entries.
+            joints.extend([(43,19,'Jnt_L_Arm1'), (45,20,'Jnt_L_Arm2'),
+                           (47,21,'Jnt_R_Arm1'), (49,22,'Jnt_R_Arm2')])
+        for bi, pi, name in joints:
             old = struct.unpack_from('<H',bf,m2b+2*pi)[0]
             struct.pack_into('<h',bf,bone_arr+96*old+0x2c,-1)
             struct.pack_into('<H',bf,m2b+2*pi,bi)
@@ -826,6 +832,10 @@ def build_ac024_foot_carrier_template(cd023_buf: bytes, *, full_leg=False) -> tu
         M = np.eye(4, dtype=np.float32)
         M[:3, :] = m34
         inv_bind_by_pal[pal_i] = M
+
+    if sleeves:
+        # Garments do not follow toes. Keep both within the 24-bone shadow list.
+        del inv_bind_by_pal[4], inv_bind_by_pal[9]
 
     # 4. Rebuild FSKL _DIC
     resdic_rebuild(bf, bone_dic, base_off=0)

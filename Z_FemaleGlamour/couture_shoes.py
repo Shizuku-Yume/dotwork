@@ -580,10 +580,10 @@ def build(g, code):
             for sign in (-1, 1):
                 _trim(m, code, sign)
         if code in BOOT_DETAILS:
-            from atelier import boot
+            from shoe_trim import boot
             boot(m, code, _bow)
         elif int(code) >= 946:
-            from atelier import vamp
+            from shoe_trim import vamp
             vamp(m, code, _bow, _frill, _instep)
         else:
             _adorn(m, code)

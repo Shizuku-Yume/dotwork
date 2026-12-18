@@ -423,9 +423,14 @@ def run(code, root, baseline_root=None):
     except (struct.error, ValueError, IndexError) as e:
         failures.append(f'skeleton unreadable: {e}')
         return _seal(report)
-    # The accessory skins on its own skeleton; bones shared with the host CD
-    # must carry matching binds or the garment floats off the body in-game.
-    shared = [n for n in sk.names if n in sk_host.invbind and n in sk.invbind]
+    try:
+        lods = [_Lod(mesh(raw, level), sk) for level in range(5)]
+    except (ValueError, KeyError) as e:
+        failures.append(f'LOD preparation failed: {e}')
+        return _seal(report)
+    # Ignore unused carrier joints, e.g. a host-specific head/neck tilt.
+    weighted = {sk.names[i] for lod in lods for i in lod.sk_idx}
+    shared = weighted & sk_host.invbind.keys()
     host_dev = [float(np.linalg.norm(np.linalg.inv(sk.invbind[n])[:3, 3] -
                     np.linalg.inv(sk_host.invbind[n])[:3, 3])) for n in shared]
     worst = max(host_dev) if host_dev else 0.
@@ -462,11 +467,6 @@ def run(code, root, baseline_root=None):
             failures.append(f'clip {key}: feet never leave bind pose '
                             f'(rig not driven?)')
     if failures:
-        return _seal(report)
-    try:
-        lods = [_Lod(mesh(raw, level), sk) for level in range(5)]
-    except (ValueError, KeyError) as e:
-        failures.append(f'LOD preparation failed: {e}')
         return _seal(report)
     lods_per_clip = {k: [] for k in clip_objs}
     for key, clip in clip_objs.items():

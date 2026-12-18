@@ -57,8 +57,8 @@ def _weight_map(body, palette):
     return table
 
 
-def fit(p, body, palette, *, clearance=.003):
-    """Return fitted XYZ, four target slots/weights, original face IDs and barycentrics.
+def project(p, body, *, clearance=.003):
+    """Return fitted XYZ, original face IDs and barycentrics.
 
     Only insufficient normal clearance is corrected. The supplied body vertex
     normals identify the outside even if triangle winding is reversed.
@@ -98,6 +98,13 @@ def fit(p, body, palette, *, clearance=.003):
     outward[(outward * guide).sum(axis=1) < 0] *= -1
     gap = ((p - anchor) * outward).sum(axis=1)
     q = p + np.maximum(clearance - gap, 0.)[:, None] * outward
+    return q, tri, bary
+
+
+def fit(p, body, palette, *, clearance=.003):
+    """Transfer up to four normalized influences from the projected triangle."""
+    q, tri, bary = project(p, body, clearance=clearance)
+    verts = body['f'][tri]
 
     table = _weight_map(body, palette)
     j = np.zeros((len(p), 4), dtype=np.uint8)

@@ -3,8 +3,6 @@
 Game-space metres, +Y up and +Z front. No scene objects, textures or weights.
 """
 import math
-import bpy
-import bmesh
 import numpy as np
 
 
@@ -174,6 +172,8 @@ def skirt(body, level, *, style='accordion'):
         raise ValueError('Expected finite body positions and indexed triangles')
     theta = np.linspace(-math.pi/2, 3*math.pi/2, sides, endpoint=False)
     profiles = list(_profiles(p[f], theta, rows, style))
+    import bpy  # registers the bundled bmesh module
+    import bmesh
     bm = bmesh.new()
     try:
         uv_layer = bm.loops.layers.uv.new('Pattern')

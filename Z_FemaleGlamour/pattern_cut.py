@@ -428,7 +428,7 @@ def _interpolate(mesh, a, b, h):
     return (*result,interp(t,True),np.concatenate((hand,hand[a])))
 
 
-def _refine(code, level):
+def _refine(code, level, draft):
     """Bisect donor edges whose chord visibly flattens the pattern.
 
     Decide per edge, including across UV charts. Split its incident faces
@@ -441,14 +441,14 @@ def _refine(code, level):
     near = np.flatnonzero((abs(mid[:,0])<.14)&(mid[:,1]>1.)&(mid[:,1]<1.35))
     q = mid[near]
     divide = np.zeros(len(q),bool)
-    for edge,height in zip(edges(code,p)[:2],edges(code,q)[:2]):
+    for edge,height in zip(draft(code,p)[:2],draft(code,q)[:2]):
         chord = (edge[a[near]]+edge[b[near]])*.5
         divide |= (abs(height-q[:,1])<.035)&(abs(height-chord)>.0007)
     select = near[divide]
     # A single very long donor edge can span an entire curved leg opening.
     # Resolve the facing before lifting it; leave the untouched legs alone.
     detail = (mid[:,1]>.79)&(mid[:,1]<.957)&(abs(mid[:,0])<.135)
-    if code=='041':
+    if code=='041' and draft is edges:
         # Refine the bow interior only. Leave the boundary and the narrow
         # central dart to the curvature-based splits above.
         detail |= (mid[:,1]>1.105)&(mid[:,1]<1.202)&(abs(mid[:,0])<.052)&(mid[:,2]>.069)
@@ -583,7 +583,7 @@ def _split(mesh, faces, d, field=None):
     return mesh,np.vstack((faces[outer],left)),np.vstack((faces[inner],right))
 
 
-def _bind(code, mesh, skin, cloth):
+def _bind(code, mesh, skin, cloth, draft):
     """Lift the textile and turn its free edges down to the skin.
 
     The side wall uses the original cut UVs and weights at both heights.
@@ -614,10 +614,10 @@ def _bind(code, mesh, skin, cloth):
     roll = .055*cm._bell(x,.016)*cm._step(z-.062,.04)*cm._bell(y-1.225,.046)
     lift = np.column_stack((x,roll,1.5*(z-.01)))
     lift /= np.linalg.norm(lift,axis=1,keepdims=True)
-    top,bottom,waist = edges(code,panel)
+    top,bottom,waist = draft(code,panel)
     inset = np.minimum(abs(y-waist),np.minimum(abs(y-bottom),abs(y-top)))
     thickness = .0016*cm._step(y-.88,.080) + .0018*cm._step(.006-inset,.012)
-    if code=='041':
+    if code=='041' and draft is edges:
         # Sculpt the knot and both rolled lobes in the same local frame as
         # the embroidered ribbon. The mirrored chart seam shares this crest.
         scale = np.clip((top-bottom)/.125,.8,2.4)
@@ -647,23 +647,23 @@ def _bind(code, mesh, skin, cloth):
                                 np.column_stack((a,raised[b],raised[a]))))
 
 
-def cut(code, level):
+def cut(code, level, *, draft=edges):
     # Arms fall beside the torso in bind pose. Exclude them by a continuous
     # lateral boundary, not by material name, triangle centre or VB capacity.
     def neckline(p):
         x,y,_ = p.T
         side = .128 + .32*np.maximum(1.23-y,0.) - abs(x)
         side[y<.98] = np.maximum(side[y<.98],.18-abs(x[y<.98]))
-        return np.minimum(edges(code,p)[0]-y,side)
+        return np.minimum(draft(code,p)[0]-y,side)
     def hem(p):
-        return p[:,1]-edges(code,p)[1]
+        return p[:,1]-draft(code,p)[1]
     def waistband(p):
-        return p[:,1]-edges(code,p)[2]
-    mesh,faces = _refine(code,level)
+        return p[:,1]-draft(code,p)[2]
+    mesh,faces = _refine(code,level,draft)
     mesh,cloth,skin = _split(mesh,faces,neckline(mesh[0]),neckline)
     mesh,bodice,lower = _split(mesh,cloth,hem(mesh[0]),hem)
     mesh,waist,lower = _split(mesh,lower,waistband(mesh[0]),waistband)
-    return _bind(code,mesh,np.vstack((skin,waist)),np.vstack((bodice,lower)))
+    return _bind(code,mesh,np.vstack((skin,waist)),np.vstack((bodice,lower)),draft)
 
 
 def single_shoulder(level):

@@ -170,7 +170,7 @@ def _maps(g, code, base_layer=None):
         xyz, normal = part[:,:3], part[:,3:6]
         take = indices[i:i+len(part)]
         if base_layer is not None:
-            rgb[take], height[take] = base_layer(code, xyz, normal, part[:,6] > .5)
+            rgb[take], height[take] = base_layer.shade(code, xyz, normal, part[:,6] > .5)
             continue
         active = (part[:,6]<.5) & (xyz[:,1]<1.345)
         dst = take[active]
@@ -381,11 +381,15 @@ def fit(g,buf,code,bones,palette,shapes,shoe, *, base_layer=None):
     levels = _detailed(g)
     if code == '022':
         levels = [pattern_cut.single_shoulder(level) for level in levels]
-    panels = [tailoring.cut(code,level) for level in levels]
+    if base_layer is None:
+        panels = [tailoring.cut(code, level) for level in levels]
+    else:
+        panels = [pattern_cut.cut(code, level, draft=base_layer.draft) for level in levels]
     pattern_cut.refine_limbs(skin,dress,panels)
     pattern_cut.layout(buf,skin,dress,panels)
     for j,(level,body,cloth) in enumerate(panels):
-        underlayers.shape_lower(code,level,cloth)
+        if base_layer is None:
+            underlayers.shape_lower(code,level,cloth)
         figure.sculpt(code,level)
         tailoring.fit(code,level[0])
         _pack(g,buf,skin,j,level,body,remap,inv,shoe,corrections=corrections)
